@@ -1,0 +1,376 @@
+import Foundation
+import Combine
+import UserNotifications
+
+class ClaudeLogMonitor: ObservableObject {
+    @Published var agents: [Agent] = []
+    @Published var agentNeedingApproval: String? = nil
+    
+    private var notifiedApprovals: Set<String> = []
+    
+    func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            print("Notification permission: \(granted)")
+        }
+    }
+    
+    // File path to Agent ID mapping
+    private var fileToAgentID: [String: String] = [:]
+    private var agentMap: [String: Agent] = [:]
+    
+    // Tracking sizes
+    private var fileOffsets: [String: UInt64] = [:]
+    
+    // Timers
+    private var pollTimer: Timer?
+    private var permissionTimers: [String: Timer] = [:]
+    private var waitingTimers: [String: Timer] = [:]
+    
+    let permissionDelay: TimeInterval = 7.0
+    let textIdleDelay: TimeInterval = 5.0
+    
+    func startMonitoring(in rootURL: URL) {
+        stopMonitoring()
+        
+        // Initial scan to save offsets and not trigger past states
+        scanDirectory(at: rootURL, initial: true)
+        
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.scanDirectory(at: rootURL, initial: false)
+        }
+    }
+    
+    func stopMonitoring() {
+        pollTimer?.invalidate()
+        for timer in permissionTimers.values { timer.invalidate() }
+        for timer in waitingTimers.values { timer.invalidate() }
+        permissionTimers.removeAll()
+        waitingTimers.removeAll()
+    }
+    
+    func clear() {
+        stopMonitoring()
+        agents.removeAll()
+        agentMap.removeAll()
+        fileToAgentID.removeAll()
+        fileOffsets.removeAll()
+        publishState()
+    }
+    
+    private let tailReadSize: UInt64 = 8192 // ~8KB tail for warm start
+    private let staleThreshold: TimeInterval = 300 // 5 minutes
+    
+    private func scanDirectory(at url: URL, initial: Bool) {
+        guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey], options: [.skipsPackageDescendants]) else { return }
+        
+        for case let fileURL as URL in enumerator {
+            if fileURL.pathExtension == "jsonl" && !fileURL.path.contains("/subagents/") && fileURL.path.contains("/projects/") {
+                do {
+                    let attrs = try fileURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                    let fileSize = UInt64(attrs.fileSize ?? 0)
+                    let path = fileURL.path
+                    
+                    if initial && fileOffsets[path] == nil {
+                        // Only warm-start files modified recently (active sessions)
+                        if let modDate = attrs.contentModificationDate,
+                           Date().timeIntervalSince(modDate) < staleThreshold {
+                            let tailOffset = fileSize > tailReadSize ? fileSize - tailReadSize : 0
+                            readNewLines(from: fileURL, offset: tailOffset, newSize: fileSize)
+                        }
+                        fileOffsets[path] = fileSize
+                    } else {
+                        let currentOffset = fileOffsets[path] ?? 0
+                        if fileSize > currentOffset {
+                            readNewLines(from: fileURL, offset: currentOffset, newSize: fileSize)
+                            fileOffsets[path] = fileSize
+                        }
+                    }
+                } catch {
+                    print("Error reading file attribute for \(fileURL.lastPathComponent)")
+                }
+            }
+        }
+    }
+    
+    private func generateAgent(for fileURL: URL) -> String {
+        let path = fileURL.path
+        if let id = fileToAgentID[path] {
+            return id
+        }
+        
+        let id = UUID().uuidString
+        fileToAgentID[path] = id
+        
+        // Extrapolate project name from folder
+        var folderName = fileURL.deletingLastPathComponent().lastPathComponent
+        let parts = folderName.split(separator: "-")
+        if parts.first == "Users" && parts.count > 3 {
+            // Drop "Users", "username", and typical parent dir like "Documents" or "Desktop"
+            folderName = parts.dropFirst(3).joined(separator: "-")
+        } else if folderName.starts(with: "-") {
+            folderName = String(folderName.dropFirst())
+        }
+        
+        let newAgent = Agent(id: id, projectName: folderName, status: .idle, lastUpdate: Date())
+        agentMap[id] = newAgent
+        
+        publishState()
+        return id
+    }
+    
+    private func readNewLines(from fileURL: URL, offset: UInt64, newSize: UInt64) {
+        let id = generateAgent(for: fileURL)
+        
+        guard let fileHandle = try? FileHandle(forReadingFrom: fileURL) else { return }
+        defer { try? fileHandle.close() }
+        
+        do {
+            try fileHandle.seek(toOffset: offset)
+            // Read to end
+            guard let data = try fileHandle.readToEnd() else { return }
+            guard let string = String(data: data, encoding: .utf8) else { return }
+            
+            let lines = string.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            
+            for line in lines {
+                parseRecord(agentId: id, line: line)
+            }
+            
+        } catch {
+            print("Failed to read lines: \(error)")
+        }
+    }
+    
+    private func formatTool(name: String, input: [String: Any]) -> String {
+        switch name {
+        case "Read":
+            let path = (input["file_path"] as? String ?? "").components(separatedBy: "/").last ?? ""
+            return "Reading \(path)"
+        case "Edit":
+            let path = (input["file_path"] as? String ?? "").components(separatedBy: "/").last ?? ""
+            return "Editing \(path)"
+        case "Write":
+            let path = (input["file_path"] as? String ?? "").components(separatedBy: "/").last ?? ""
+            return "Writing \(path)"
+        case "Bash":
+            let cmd = (input["command"] as? String ?? "")
+            let snippet = cmd.count > 25 ? String(cmd.prefix(25)) + "..." : cmd
+            return "Running: \(snippet)"
+        case "Glob", "Grep":
+            return "Searching codebase"
+        case "WebFetch", "WebSearch":
+            return "Searching the web"
+        case "Task", "Agent", "Explore":
+            let desc = (input["description"] as? String ?? "")
+            let snippet = desc.count > 30 ? String(desc.prefix(30)) + "..." : desc
+            return snippet.isEmpty ? "Exploring..." : snippet
+        case "AskUserQuestion":
+            return "Waiting for user input"
+        case "NotebookEdit":
+            return "Editing notebook"
+        default:
+            return "Using \(name)"
+        }
+    }
+    
+    private func parseRecord(agentId: String, line: String) {
+        guard var agent = agentMap[agentId],
+              let data = line.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = json["type"] as? String else { return }
+        
+        agent.lastUpdate = Date()
+        var updated = false
+        
+        if type == "assistant" {
+            // Determine if it has tool use
+            var hasToolUse = false
+            var hasNonExemptTool = false
+            
+            if let contentArray = json["content"] as? [[String: Any]] ?? (json["message"] as? [String: Any])?["content"] as? [[String: Any]] {
+                for block in contentArray {
+                    if block["type"] as? String == "tool_use", let toolId = block["id"] as? String {
+                        hasToolUse = true
+                        agent.activeToolIds.insert(toolId)
+                        updated = true
+                        
+                        let toolName = (block["name"] as? String) ?? ""
+                        let input = (block["input"] as? [String: Any]) ?? [:]
+                        let description = formatTool(name: toolName, input: input)
+                        agent.activeToolDescriptions[toolId] = description
+                        
+                        // Store pending approval detail
+                        let approval = PendingApproval(
+                            id: toolId,
+                            toolName: toolName,
+                            description: description,
+                            rawInput: input,
+                            timestamp: Date()
+                        )
+                        agent.pendingApprovals.append(approval)
+                        
+                        let exemptTools = ["Task", "Agent", "AskUserQuestion", "Explore", "NotebookEdit"]
+                        if !exemptTools.contains(toolName) {
+                            hasNonExemptTool = true
+                        }
+                    }
+                }
+            }
+            
+            if hasToolUse {
+                agent.status = .active
+                cancelWaitingTimer(for: agentId)
+                if hasNonExemptTool {
+                    startPermissionTimer(for: agentId)
+                }
+            } else {
+                startWaitingTimer(for: agentId)
+            }
+            
+        } else if type == "user" {
+            if let contentArray = json["content"] as? [[String: Any]] ?? (json["message"] as? [String: Any])?["content"] as? [[String: Any]] {
+                
+                var hasToolResult = false
+                for block in contentArray {
+                    if block["type"] as? String == "tool_result", let toolId = block["tool_use_id"] as? String {
+                        hasToolResult = true
+                        agent.activeToolIds.remove(toolId)
+                        agent.activeToolDescriptions.removeValue(forKey: toolId)
+                        agent.pendingApprovals.removeAll { $0.id == toolId }
+                        updated = true
+                    }
+                }
+                
+                if !hasToolResult {
+                    // Raw user message = reset
+                    agent.activeToolIds.removeAll()
+                    agent.activeToolDescriptions.removeAll()
+                    agent.pendingApprovals.removeAll()
+                    agent.backgroundAgentToolIds.removeAll()
+                    cancelPermissionTimer(for: agentId)
+                    cancelWaitingTimer(for: agentId)
+                    notifiedApprovals.remove(agentId)
+                    updated = true
+                }
+            } else if let contentString = (json["content"] as? String) ?? (json["message"] as? [String: Any])?["content"] as? String, !contentString.isEmpty {
+                // reset
+                agent.activeToolIds.removeAll()
+                agent.activeToolDescriptions.removeAll()
+                agent.pendingApprovals.removeAll()
+                agent.backgroundAgentToolIds.removeAll()
+                cancelPermissionTimer(for: agentId)
+                cancelWaitingTimer(for: agentId)
+                notifiedApprovals.remove(agentId)
+                updated = true
+            }
+            
+        } else if type == "system" && (json["subtype"] as? String) == "turn_duration" {
+            agent.status = .idle
+            agent.activeToolIds.removeAll()
+            agent.activeToolDescriptions.removeAll()
+            agent.pendingApprovals.removeAll()
+            cancelPermissionTimer(for: agentId)
+            cancelWaitingTimer(for: agentId)
+            notifiedApprovals.remove(agentId)
+            updated = true
+            
+        } else if type == "progress" {
+            // Can check if it's bash/mcp to restart permission timer.
+            // Simplified for dots: just refresh permission timer if we have one.
+            if permissionTimers[agentId] != nil {
+                startPermissionTimer(for: agentId)
+            }
+        }
+        
+        agentMap[agentId] = agent
+        
+        if updated {
+            publishState()
+        }
+    }
+    
+    // MARK: - Timers
+    
+    private func startPermissionTimer(for agentId: String) {
+        permissionTimers[agentId]?.invalidate()
+        permissionTimers[agentId] = Timer.scheduledTimer(withTimeInterval: permissionDelay, repeats: false) { [weak self] _ in
+            guard let self = self, var agent = self.agentMap[agentId] else { return }
+            if !agent.activeToolIds.isEmpty {
+                agent.status = .needsApproval
+                self.agentMap[agentId] = agent
+                self.publishState()
+                
+                // Fire notification if not already notified for this cycle
+                if !self.notifiedApprovals.contains(agentId) {
+                    self.notifiedApprovals.insert(agentId)
+                    self.fireApprovalNotification(agent: agent)
+                    DispatchQueue.main.async {
+                        self.agentNeedingApproval = agentId
+                    }
+                }
+            }
+            self.permissionTimers.removeValue(forKey: agentId)
+        }
+    }
+    
+    private func fireApprovalNotification(agent: Agent) {
+        let content = UNMutableNotificationContent()
+        content.title = "🔴 Approval Needed"
+        content.subtitle = agent.projectName
+        if let approval = agent.primaryApproval {
+            content.body = "\(approval.toolName): \(approval.description)"
+        } else {
+            content.body = "A tool is waiting for permission."
+        }
+        content.sound = .default
+        
+        let request = UNNotificationRequest(
+            identifier: "approval-\(agent.id)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
+    
+    // MARK: - Remote Approval
+    
+    func approveAgent(_ agentId: String) {
+        let flagDir = "/tmp/claude-agent-monitor"
+        let flagFile = "\(flagDir)/approve.flag"
+        
+        try? FileManager.default.createDirectory(atPath: flagDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: flagFile, contents: Data("approved".utf8))
+        
+        // Reset approval UI state
+        DispatchQueue.main.async {
+            self.agentNeedingApproval = nil
+        }
+    }
+    
+    private func cancelPermissionTimer(for agentId: String) {
+        permissionTimers[agentId]?.invalidate()
+        permissionTimers.removeValue(forKey: agentId)
+    }
+    
+    private func startWaitingTimer(for agentId: String) {
+        waitingTimers[agentId]?.invalidate()
+        waitingTimers[agentId] = Timer.scheduledTimer(withTimeInterval: textIdleDelay, repeats: false) { [weak self] _ in
+            guard let self = self, var agent = self.agentMap[agentId] else { return }
+            agent.status = .idle
+            self.agentMap[agentId] = agent
+            self.publishState()
+            self.waitingTimers.removeValue(forKey: agentId)
+        }
+    }
+    
+    private func cancelWaitingTimer(for agentId: String) {
+        waitingTimers[agentId]?.invalidate()
+        waitingTimers.removeValue(forKey: agentId)
+    }
+    
+    private func publishState() {
+        DispatchQueue.main.async {
+            self.agents = Array(self.agentMap.values).sorted(by: { $0.lastUpdate > $1.lastUpdate })
+        }
+    }
+}
