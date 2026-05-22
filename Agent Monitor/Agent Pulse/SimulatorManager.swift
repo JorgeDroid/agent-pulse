@@ -28,6 +28,15 @@ class SimulatorManager: ObservableObject {
         playbackSpeed = speedOptions[nextIdx]
         restartTimer()
     }
+
+    func setPlaybackSpeed(_ speed: Double) {
+        guard speedOptions.contains(where: { abs($0 - speed) < 0.01 }) else {
+            return
+        }
+        playbackSpeed = speed
+        restartTimer()
+        PulseLogger.info("Playback speed set to \(String(format: "%.1f", speed))x", category: .ui)
+    }
     
     func startTestMode() {
         let openPanel = NSOpenPanel()

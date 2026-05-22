@@ -60,18 +60,41 @@ struct ApprovalDetailView: View {
                     // Show command or file path details
                     if let command = approval.commandPreview {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("Command Preview")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.secondary.opacity(0.7))
-                                .textCase(.uppercase)
-                            
+                            HStack {
+                                Text("Command Preview")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.secondary.opacity(0.7))
+                                    .textCase(.uppercase)
+
+                                Spacer()
+
+                                Button(action: { isCommandExpanded.toggle() }) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: isCommandExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text(isCommandExpanded ? "Hide" : "Show More")
+                                            .font(.system(size: 9))
+                                    }
+                                    .foregroundColor(.blue)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button(action: copyCommand) {
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.blue)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Copy command")
+                            }
+
                             ScrollView(.vertical) {
                                 Text(highlighted(command))
                                     .font(.system(size: 10, design: .monospaced))
                                     .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .frame(maxHeight: 120)
+                            .frame(maxHeight: isCommandExpanded ? 300 : 120)
                             .background(Color.black.opacity(0.3))
                             .cornerRadius(8)
                         }
@@ -167,6 +190,14 @@ struct ApprovalDetailView: View {
         case "Glob", "Grep": return "magnifyingglass"
         case "WebFetch", "WebSearch": return "globe"
         default: return "wrench"
+        }
+    }
+
+    private func copyCommand() {
+        if let command = agent.primaryApproval?.commandPreview {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+            PulseLogger.info("Command copied to clipboard", category: .ui)
         }
     }
 }

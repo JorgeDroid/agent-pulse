@@ -154,7 +154,8 @@ struct HeaderView: View {
     @Binding var showActiveOnly: Bool
     let playbackSpeed: Double
     let onToggleSpeed: () -> Void
-    
+    @EnvironmentObject var simulator: SimulatorManager
+
     var body: some View {
         VStack(spacing: 8) {
             HStack {
@@ -164,7 +165,40 @@ struct HeaderView: View {
                 Spacer()
                 
                 if isTesting {
-                    Button(action: onToggleSpeed) {
+                    Menu {
+                        Button(action: { setPlaybackSpeed(0.5) }) {
+                            HStack {
+                                Text("0.5x")
+                                if abs(playbackSpeed - 0.5) < 0.01 {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        Button(action: { setPlaybackSpeed(1.0) }) {
+                            HStack {
+                                Text("1.0x")
+                                if abs(playbackSpeed - 1.0) < 0.01 {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        Button(action: { setPlaybackSpeed(2.0) }) {
+                            HStack {
+                                Text("2.0x")
+                                if abs(playbackSpeed - 2.0) < 0.01 {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        Button(action: { setPlaybackSpeed(4.0) }) {
+                            HStack {
+                                Text("4.0x")
+                                if abs(playbackSpeed - 4.0) < 0.01 {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    } label: {
                         Text("\(String(format: "%.1fx", playbackSpeed))")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .padding(.horizontal, 6)
@@ -172,8 +206,7 @@ struct HeaderView: View {
                             .background(Color.blue.opacity(0.2))
                             .cornerRadius(4)
                     }
-                    .buttonStyle(.plain)
-                    .help("Cycle Playback Speed")
+                    .help("Playback Speed (⌃→ to cycle)")
                 }
                 
                 Button(action: { showActiveOnly.toggle() }) {
@@ -210,6 +243,10 @@ struct HeaderView: View {
         .background(Color(NSColor.windowBackgroundColor))
         Divider()
     }
+
+    private func setPlaybackSpeed(_ speed: Double) {
+        simulator.setPlaybackSpeed(speed)
+    }
 }
 
 
@@ -231,16 +268,16 @@ struct EmptyStateView: View {
 struct AgentListView: View {
     let agents: [Agent]
     var onAgentTap: ((Agent) -> Void)? = nil
-    
+
     var body: some View {
         List(agents) { agent in
             HStack(spacing: 12) {
-                StatusDot(status: agent.status)
-                
+                StatusDotView(status: agent.status)
+
                 VStack(alignment: .leading, spacing: 2) {
                     Text(agent.projectName)
                         .font(.system(size: 14, weight: .medium))
-                    
+
                     if let actionDetail = agent.currentActionText, agent.status != .idle {
                         Text(actionDetail)
                             .font(.system(size: 11))
@@ -252,7 +289,7 @@ struct AgentListView: View {
                     }
                 }
                 Spacer()
-                
+
                 if agent.status == .needsApproval {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
@@ -266,68 +303,6 @@ struct AgentListView: View {
             }
         }
         .listStyle(.plain)
-    }
-}
-
-struct StatusDot: View {
-    let status: AgentStatus
-    @State private var isPulsing = false
-    
-    var color: Color {
-        switch status {
-        case .active: return .green
-        case .idle: return .blue
-        case .needsApproval: return .red
-        }
-    }
-    
-    var shouldPulse: Bool {
-        status == .active || status == .needsApproval
-    }
-    
-    var pulseSpeed: Double {
-        status == .needsApproval ? 0.6 : 1.0
-    }
-    
-    var body: some View {
-        ZStack {
-            // Outer halo ring (fades out)
-            if shouldPulse {
-                Circle()
-                    .stroke(color.opacity(0.3), lineWidth: 2)
-                    .frame(width: 20, height: 20)
-                    .scaleEffect(isPulsing ? 1.4 : 0.8)
-                    .opacity(isPulsing ? 0 : 0.8)
-                
-                // Middle glow
-                Circle()
-                    .fill(color.opacity(0.2))
-                    .frame(width: 18, height: 18)
-                    .scaleEffect(isPulsing ? 1.2 : 0.9)
-                    .opacity(isPulsing ? 0.1 : 0.4)
-            }
-            
-            // Core dot
-            Circle()
-                .fill(color)
-                .frame(width: 12, height: 12)
-                .shadow(color: color.opacity(shouldPulse ? 0.8 : 0.3), radius: shouldPulse && isPulsing ? 6 : 2)
-                .scaleEffect(shouldPulse && isPulsing ? 1.15 : 1.0)
-        }
-        .frame(width: 24, height: 24)
-        .animation(
-            shouldPulse
-                ? .easeInOut(duration: pulseSpeed).repeatForever(autoreverses: true)
-                : .default,
-            value: isPulsing
-        )
-        .onAppear { isPulsing = true }
-        .onChange(of: status) { _, _ in
-            isPulsing = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                isPulsing = true
-            }
-        }
     }
 }
 
