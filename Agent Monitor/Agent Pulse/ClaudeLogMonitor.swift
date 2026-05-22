@@ -32,6 +32,7 @@ class ClaudeLogMonitor: ObservableObject {
     private var pollTimer: Timer?
     private var permissionTimers: [String: Timer] = [:]
     private var waitingTimers: [String: Timer] = [:]
+    private var cleanupTimer: Timer?
     
     let permissionDelay: TimeInterval = 5.0
     let textIdleDelay: TimeInterval = 5.0
@@ -44,8 +45,16 @@ class ClaudeLogMonitor: ObservableObject {
         scanDirectory(at: rootURL, initial: true)
         isInitializing = false
 
+        // Clean up stale flag files on startup
+        cleanupOldFlagFiles()
+
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.scanDirectory(at: rootURL, initial: false)
+        }
+
+        // Cleanup stale flag files every 5 minutes
+        cleanupTimer = Timer.scheduledTimer(withTimeInterval: 300.0, repeats: true) { [weak self] _ in
+            self?.cleanupOldFlagFiles()
         }
     }
     
@@ -61,6 +70,13 @@ class ClaudeLogMonitor: ObservableObject {
             pollTimer?.invalidate()
             pollTimer = nil
             PulseLogger.debug("Poll timer invalidated", category: .monitoring)
+        }
+
+        // Invalidate and clear cleanup timer
+        if cleanupTimer != nil {
+            cleanupTimer?.invalidate()
+            cleanupTimer = nil
+            PulseLogger.debug("Cleanup timer invalidated", category: .monitoring)
         }
 
         // Invalidate all permission timers
@@ -511,10 +527,20 @@ class ClaudeLogMonitor: ObservableObject {
     func approveAgent(_ agentId: String) {
         let flagDir = "/tmp/claude-agent-monitor"
         let flagFile = "\(flagDir)/approve.flag"
-        
+
         try? FileManager.default.createDirectory(atPath: flagDir, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: flagFile, contents: Data("approved".utf8))
-        
+
+        let iso8601Formatter = ISO8601DateFormatter()
+        iso8601Formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let timestamp = iso8601Formatter.string(from: Date())
+
+        let flagContent = """
+        {"timestamp": "\(timestamp)", "agentId": "\(agentId)"}
+        """
+        FileManager.default.createFile(atPath: flagFile, contents: Data(flagContent.utf8))
+
+        PulseLogger.info("Approval flag written with timestamp", category: .state)
+
         // Reset approval UI state
         DispatchQueue.main.async {
             self.agentNeedingApproval = nil
@@ -534,6 +560,40 @@ class ClaudeLogMonitor: ObservableObject {
             self.agentMap[agentId] = agent
             self.publishState()
             self.waitingTimers.removeValue(forKey: agentId)
+        }
+    }
+
+    private func cleanupOldFlagFiles() {
+        let flagDir = "/tmp/claude-agent-monitor"
+        let fileManager = FileManager.default
+
+        guard let files = try? fileManager.contentsOfDirectory(atPath: flagDir) else {
+            PulseLogger.debug("No flag files to clean up", category: .state)
+            return
+        }
+
+        let now = Date()
+        let iso8601Formatter = ISO8601DateFormatter()
+        iso8601Formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let staleThreshold: TimeInterval = 60
+
+        for file in files {
+            let filePath = "\(flagDir)/\(file)"
+            guard let fileData = try? Data(contentsOf: URL(fileURLWithPath: filePath)),
+                  let jsonString = String(data: fileData, encoding: .utf8) else {
+                continue
+            }
+
+            if let data = jsonString.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let timestampStr = json["timestamp"] as? String,
+               let timestamp = iso8601Formatter.date(from: timestampStr) {
+                let age = now.timeIntervalSince(timestamp)
+                if age > staleThreshold {
+                    try? fileManager.removeItem(atPath: filePath)
+                    PulseLogger.info("Cleaned up stale flag file: \(file) (age: \(String(format: "%.0f", age))s)", category: .state)
+                }
+            }
         }
     }
     
