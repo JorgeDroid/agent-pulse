@@ -99,7 +99,7 @@ class SimulatorManager: ObservableObject {
         stopTestMode()
         
         guard let fileData = try? String(contentsOf: sourceURL, encoding: .utf8) else {
-            print("Failed to read test file")
+            PulseLogger.error("Failed to read test file from \(sourceURL.path)", category: .error)
             return
         }
         
@@ -124,7 +124,7 @@ class SimulatorManager: ObservableObject {
             restartTimer()
             
         } catch {
-            print("Failed to prepare test simulation folder: \(error)")
+            PulseLogger.error("Failed to prepare test simulation folder", category: .error, error: error)
         }
     }
 }

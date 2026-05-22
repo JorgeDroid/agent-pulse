@@ -57,7 +57,9 @@ struct NativeTerminalView: NSViewRepresentable {
         func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
         
         func processTerminated(source: TerminalView, exitCode: Int32?) {
-            print("Process terminated: \(String(describing: exitCode))")
+            #if DEBUG
+            PulseLogger.debug("Process terminated with exit code: \(String(describing: exitCode))", category: .terminal)
+            #endif
         }
         
         // MARK: - Required TerminalViewDelegate methods
