@@ -17,7 +17,7 @@ class ClaudeLogMonitor: ObservableObject {
     
     func requestNotificationPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
-            print("Notification permission: \(granted)")
+            PulseLogger.info("Notification permission: \(granted)", category: .ui)
         }
     }
     
@@ -50,11 +50,40 @@ class ClaudeLogMonitor: ObservableObject {
     }
     
     func stopMonitoring() {
-        pollTimer?.invalidate()
-        for timer in permissionTimers.values { timer.invalidate() }
-        for timer in waitingTimers.values { timer.invalidate() }
+        defer {
+            PulseLogger.info("Monitoring stopped - cleanup complete", category: .monitoring)
+        }
+
+        PulseLogger.info("Stopping monitoring: \(agentMap.count) agents, \(permissionTimers.count) permission timers, \(waitingTimers.count) waiting timers", category: .monitoring)
+
+        // Invalidate and clear poll timer
+        if pollTimer != nil {
+            pollTimer?.invalidate()
+            pollTimer = nil
+            PulseLogger.debug("Poll timer invalidated", category: .monitoring)
+        }
+
+        // Invalidate all permission timers
+        for (agentId, timer) in permissionTimers {
+            timer.invalidate()
+            PulseLogger.debug("Permission timer invalidated: \(agentId)", category: .monitoring)
+        }
         permissionTimers.removeAll()
+
+        // Invalidate all waiting timers
+        for (agentId, timer) in waitingTimers {
+            timer.invalidate()
+            PulseLogger.debug("Waiting timer invalidated: \(agentId)", category: .monitoring)
+        }
         waitingTimers.removeAll()
+
+        // Log metrics
+        PulseMetrics.increment("stoppedMonitoring")
+    }
+
+    deinit {
+        stopMonitoring()
+        PulseLogger.debug("ClaudeLogMonitor deallocated", category: .monitoring)
     }
     
     func clear() {
@@ -95,7 +124,8 @@ class ClaudeLogMonitor: ObservableObject {
                         }
                     }
                 } catch {
-                    print("Error reading file attribute for \(fileURL.lastPathComponent)")
+                    PulseLogger.error("Error reading file attribute for \(fileURL.lastPathComponent): \(error)", category: .monitoring)
+                    PulseMetrics.increment("fileAttributeErrors")
                 }
             }
         }
@@ -176,24 +206,38 @@ class ClaudeLogMonitor: ObservableObject {
     
     private func readNewLines(from fileURL: URL, offset: UInt64, newSize: UInt64) {
         let id = generateAgent(for: fileURL)
-        
-        guard let fileHandle = try? FileHandle(forReadingFrom: fileURL) else { return }
+
+        guard let fileHandle = try? FileHandle(forReadingFrom: fileURL) else {
+            PulseLogger.error("Failed to open file: \(fileURL.path)", category: .parse)
+            PulseMetrics.increment("fileReadErrors")
+            return
+        }
         defer { try? fileHandle.close() }
-        
+
         do {
             try fileHandle.seek(toOffset: offset)
-            // Read to end
-            guard let data = try fileHandle.readToEnd() else { return }
-            guard let string = String(data: data, encoding: .utf8) else { return }
-            
-            let lines = string.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            
-            for line in lines {
-                parseRecord(agentId: id, line: line)
+            guard let data = try fileHandle.readToEnd() else {
+                PulseLogger.debug("No new data in \(fileURL.lastPathComponent)", category: .parse)
+                return
             }
-            
+            guard let string = String(data: data, encoding: .utf8) else {
+                PulseLogger.error("Failed to decode UTF-8 from \(fileURL.path)", category: .parse)
+                PulseMetrics.increment("parseErrors")
+                return
+            }
+
+            let lines = string.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+
+            PulseLogger.debug("Read \(lines.count) lines from \(fileURL.lastPathComponent)", category: .parse)
+            PulseMetrics.recordTimer("readNewLines", duration: Double(lines.count) * 0.001)
+
+            for (index, line) in lines.enumerated() {
+                parseRecord(agentId: id, line: line, lineNumber: index + 1, fileName: fileURL.lastPathComponent)
+            }
+
         } catch {
-            print("Failed to read lines: \(error)")
+            PulseLogger.error("Failed to read lines from \(fileURL.path): \(error)", category: .parse)
+            PulseMetrics.increment("fileReadErrors")
         }
     }
     
@@ -229,28 +273,58 @@ class ClaudeLogMonitor: ObservableObject {
         }
     }
     
-    private func parseRecord(agentId: String, line: String) {
-        guard var agent = agentMap[agentId],
-              let data = line.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = json["type"] as? String else { return }
+    private func parseRecord(agentId: String, line: String, lineNumber: Int = 0, fileName: String = "unknown") {
+        guard var agent = agentMap[agentId] else {
+            PulseLogger.warning("Agent not found: \(agentId)", category: .parse)
+            return
+        }
+
+        guard let data = line.data(using: .utf8) else {
+            PulseLogger.error("Failed to encode line to UTF-8 [\(fileName):\(lineNumber)]", category: .parse)
+            PulseMetrics.increment("parseErrors")
+            return
+        }
+
+        let json: [String: Any]
+        do {
+            guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                PulseLogger.warning("JSON is not a dictionary [\(fileName):\(lineNumber)]", category: .parse)
+                PulseMetrics.increment("parseErrors")
+                return
+            }
+            json = parsed
+        } catch {
+            PulseLogger.warning("Failed to parse JSON [\(fileName):\(lineNumber)]: \(error)", category: .parse)
+            PulseMetrics.increment("parseErrors")
+            return
+        }
+
+        guard let type = json["type"] as? String else {
+            PulseLogger.warning("Missing 'type' field [\(fileName):\(lineNumber)]", category: .parse)
+            PulseMetrics.increment("parseErrors")
+            return
+        }
         
         agent.lastUpdate = Date()
         var updated = false
-        
+
         if type == "assistant" {
-            // Determine if it has tool use
             var hasToolUse = false
             var hasNonExemptTool = false
-            
+
             if let contentArray = json["content"] as? [[String: Any]] ?? (json["message"] as? [String: Any])?["content"] as? [[String: Any]] {
                 for block in contentArray {
-                    if block["type"] as? String == "tool_use", let toolId = block["id"] as? String {
+                    if block["type"] as? String == "tool_use" {
+                        guard let toolId = block["id"] as? String else {
+                            PulseLogger.warning("tool_use missing 'id' field [\(fileName):\(lineNumber)]", category: .parse)
+                            continue
+                        }
+
                         hasToolUse = true
                         agent.activeToolIds.insert(toolId)
                         updated = true
-                        
-                        let toolName = (block["name"] as? String) ?? ""
+
+                        let toolName = (block["name"] as? String) ?? Constants.Parsing.unknownToolPlaceholder
                         let input = (block["input"] as? [String: Any]) ?? [:]
                         let description = formatTool(name: toolName, input: input)
                         agent.activeToolDescriptions[toolId] = description
@@ -267,7 +341,10 @@ class ClaudeLogMonitor: ObservableObject {
                             timestamp: Date()
                         )
                         agent.pendingApprovals.append(approval)
-                        
+
+                        PulseLogger.debug("Tool use recorded: \(toolName) [\(toolId)] for agent \(agent.projectName)", category: .parse)
+                        PulseMetrics.increment("toolsProcessed")
+
                         let exemptTools = ["Task", "Agent", "AskUserQuestion", "Explore", "NotebookEdit"]
                         if !exemptTools.contains(toolName) {
                             hasNonExemptTool = true
@@ -293,20 +370,35 @@ class ClaudeLogMonitor: ObservableObject {
             
         } else if type == "user" {
             if let contentArray = json["content"] as? [[String: Any]] ?? (json["message"] as? [String: Any])?["content"] as? [[String: Any]] {
-                
+
                 var hasToolResult = false
                 for block in contentArray {
-                    if block["type"] as? String == "tool_result", let toolId = block["tool_use_id"] as? String {
+                    if block["type"] as? String == "tool_result" {
+                        guard let toolId = block["tool_use_id"] as? String else {
+                            PulseLogger.warning("tool_result missing 'tool_use_id' field [\(fileName):\(lineNumber)]", category: .parse)
+                            continue
+                        }
+
                         hasToolResult = true
-                        agent.activeToolIds.remove(toolId)
-                        agent.activeToolDescriptions.removeValue(forKey: toolId)
-                        agent.pendingApprovals.removeAll { $0.id == toolId }
-                        updated = true
+                        if agent.activeToolIds.contains(toolId) {
+                            agent.activeToolIds.remove(toolId)
+                            agent.activeToolDescriptions.removeValue(forKey: toolId)
+                            agent.pendingApprovals.removeAll { $0.id == toolId }
+                            updated = true
+                            PulseLogger.debug("Tool result received: \(toolId) for agent \(agent.projectName)", category: .parse)
+                            PulseMetrics.increment("toolResultsReceived")
+                        } else {
+                            PulseLogger.warning("Received tool_result for unknown/inactive tool: \(toolId) [\(fileName):\(lineNumber)]", category: .parse)
+                        }
                     }
                 }
-                
+
                 if !hasToolResult {
                     // Raw user message = reset
+                    let activeCount = agent.activeToolIds.count
+                    if activeCount > 0 {
+                        PulseLogger.debug("User message without tool_result; resetting \(activeCount) active tools for agent \(agent.projectName)", category: .parse)
+                    }
                     agent.activeToolIds.removeAll()
                     agent.activeToolDescriptions.removeAll()
                     agent.pendingApprovals.removeAll()
@@ -318,6 +410,7 @@ class ClaudeLogMonitor: ObservableObject {
                 }
             } else if let contentString = (json["content"] as? String) ?? (json["message"] as? [String: Any])?["content"] as? String, !contentString.isEmpty {
                 // reset
+                PulseLogger.debug("String user message; resetting agent state for \(agent.projectName)", category: .parse)
                 agent.activeToolIds.removeAll()
                 agent.activeToolDescriptions.removeAll()
                 agent.pendingApprovals.removeAll()
@@ -328,23 +421,28 @@ class ClaudeLogMonitor: ObservableObject {
                 updated = true
             }
             
-        } else if type == "system" && (json["subtype"] as? String) == "turn_duration" {
-            let wasActive = agent.status == .active || agent.status == .needsApproval
-            agent.status = .idle
-            agent.activeToolIds.removeAll()
-            agent.activeToolDescriptions.removeAll()
-            agent.pendingApprovals.removeAll()
-            cancelPermissionTimer(for: agentId)
-            cancelWaitingTimer(for: agentId)
-            notifiedApprovals.remove(agentId)
-            updated = true
-            if wasActive && !isInitializing {
-                playSuccessSound()
+        } else if type == "system" {
+            if (json["subtype"] as? String) == "turn_duration" {
+                let wasActive = agent.status == .active || agent.status == .needsApproval
+                let duration = (json["turn_duration"] as? TimeInterval) ?? 0
+                agent.status = .idle
+                agent.activeToolIds.removeAll()
+                agent.activeToolDescriptions.removeAll()
+                agent.pendingApprovals.removeAll()
+                cancelPermissionTimer(for: agentId)
+                cancelWaitingTimer(for: agentId)
+                notifiedApprovals.remove(agentId)
+                updated = true
+                PulseLogger.info("Turn completed for agent \(agent.projectName) (duration: \(String(format: "%.2f", duration))s)", category: .state)
+                PulseMetrics.recordTimer("turnDuration", duration: duration)
+                if wasActive && !isInitializing {
+                    playSuccessSound()
+                }
             }
-            
         } else if type == "progress" {
             // Progress records don't reset the permission timer anymore.
             // This prevents "Active" status from being stuck due to frequent heartbeats.
+            PulseLogger.debug("Progress record: \(agent.projectName)", category: .parse)
         }
         
         agentMap[agentId] = agent
