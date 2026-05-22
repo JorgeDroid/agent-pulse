@@ -5,7 +5,9 @@ struct ApprovalDetailView: View {
     let agent: Agent
     let onApprove: () -> Void
     let onDismiss: () -> Void
-    
+
+    @State private var isCommandExpanded = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             // Header
