@@ -94,7 +94,7 @@ struct ApprovalDetailView: View {
                                     .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .frame(maxHeight: isCommandExpanded ? 300 : 120)
+                            .frame(maxHeight: isCommandExpanded ? Constants.UI.commandPreviewHeightExpanded : Constants.UI.commandPreviewHeightCollapsed)
                             .background(Color.black.opacity(0.3))
                             .cornerRadius(8)
                         }

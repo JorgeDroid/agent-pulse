@@ -22,13 +22,35 @@ struct Constants {
 
     // MARK: - UI Dimensions
     struct UI {
+        // Status Indicator
         static let statusDotSize: CGFloat = 12.0
         static let statusDotHaloSize: CGFloat = 24.0
+
+        // Animations
         static let animationDurationActive: Double = 1.0
         static let animationDurationUrgent: Double = 0.6
+
+        // Floating Panel
         static let floatingPanelWidth: CGFloat = 280.0
         static let floatingPanelBaseHeight: CGFloat = 240.0
-        static let commandPreviewMaxHeight: CGFloat = 120.0
+
+        // Main Window (ContentView)
+        static let mainWindowWidth: CGFloat = 300.0
+        static let mainWindowHeightCollapsed: CGFloat = 400.0
+        static let mainWindowHeightExpanded: CGFloat = 600.0
+
+        // Terminal Panel
+        static let terminalPanelHeight: CGFloat = 200.0
+
+        // Command Preview
+        static let commandPreviewHeightCollapsed: CGFloat = 120.0
+        static let commandPreviewHeightExpanded: CGFloat = 300.0
+
+        // Terminal Window (TerminalWindowView)
+        static let terminalWindowMinWidth: CGFloat = 600.0
+        static let terminalWindowMinHeight: CGFloat = 400.0
+
+        // Corners
         static let roundedCornerRadius: CGFloat = 12.0
     }
 

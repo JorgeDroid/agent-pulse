@@ -56,7 +56,7 @@ struct TerminalWindowView: View {
                 }
             }
         }
-        .frame(minWidth: 600, minHeight: 400)
+        .frame(minWidth: Constants.UI.terminalWindowMinWidth, minHeight: Constants.UI.terminalWindowMinHeight)
         .background(Color(NSColor.windowBackgroundColor))
     }
 }

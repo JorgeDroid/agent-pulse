@@ -74,12 +74,12 @@ struct ContentView: View {
                 if let activeId = logMonitor.activeTerminalTabId,
                    let launcher = logMonitor.getLauncher(for: activeId) {
                     NativeTerminalView(launcher: launcher)
-                        .frame(height: 200)
+                        .frame(height: Constants.UI.terminalPanelHeight)
                         .background(Color.black)
                 }
             }
         }
-        .frame(width: 300, height: logMonitor.terminalTabs.isEmpty ? 400 : 600)
+        .frame(width: Constants.UI.mainWindowWidth, height: logMonitor.terminalTabs.isEmpty ? Constants.UI.mainWindowHeightCollapsed : Constants.UI.mainWindowHeightExpanded)
         .onChange(of: accessManager.monitoredFolderURL) { _, newURL in
             if !simulator.isTesting, let url = newURL {
                 logMonitor.startMonitoring(in: url)
