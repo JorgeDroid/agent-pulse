@@ -156,15 +156,20 @@ class ClaudeLogMonitor: ObservableObject {
 
         let id = UUID().uuidString
         fileToAgentID[dirPath] = id
-        
-        // Extrapolate project name from folder
-        var folderName = fileURL.deletingLastPathComponent().lastPathComponent
-        let parts = folderName.split(separator: "-")
-        if parts.first == "Users" && parts.count > 3 {
-            // Drop "Users", "username", and typical parent dir like "Documents" or "Desktop"
-            folderName = parts.dropFirst(3).joined(separator: "-")
-        } else if folderName.starts(with: "-") {
-            folderName = String(folderName.dropFirst())
+
+        // Extrapolate project name from folder path using URL components (robust to dashes in names)
+        let folderURL = fileURL.deletingLastPathComponent()
+        var folderName = folderURL.lastPathComponent
+
+        // If path starts with /Users/username/..., extract from 3rd component onwards
+        let components = folderURL.pathComponents
+        if components.count > 3 && components[0] == "/" && components[1] == "Users" {
+            // Skip /Users/username/Documents (or similar), take everything after
+            if components.count > 4 {
+                folderName = components.dropFirst(3).joined(separator: "/").replacingOccurrences(of: "/", with: "-")
+            } else {
+                folderName = components.last ?? folderName
+            }
         }
         
         let newAgent = Agent(id: id, projectName: folderName, status: .idle, lastUpdate: Date())
