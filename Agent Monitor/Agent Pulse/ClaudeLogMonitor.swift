@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Combine
 import UserNotifications
@@ -6,7 +7,13 @@ class ClaudeLogMonitor: ObservableObject {
     @Published var agents: [Agent] = []
     @Published var agentNeedingApproval: String? = nil
     
+    // Terminal Management
+    @Published var terminalTabs: [TerminalTab] = []
+    @Published var activeTerminalTabId: String? = nil
+    private var terminalLaunchers: [String: TerminalLauncher] = [:]
+    
     private var notifiedApprovals: Set<String> = []
+    private var isInitializing: Bool = false
     
     func requestNotificationPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
@@ -26,15 +33,17 @@ class ClaudeLogMonitor: ObservableObject {
     private var permissionTimers: [String: Timer] = [:]
     private var waitingTimers: [String: Timer] = [:]
     
-    let permissionDelay: TimeInterval = 7.0
+    let permissionDelay: TimeInterval = 5.0
     let textIdleDelay: TimeInterval = 5.0
     
     func startMonitoring(in rootURL: URL) {
         stopMonitoring()
-        
+
         // Initial scan to save offsets and not trigger past states
+        isInitializing = true
         scanDirectory(at: rootURL, initial: true)
-        
+        isInitializing = false
+
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.scanDirectory(at: rootURL, initial: false)
         }
@@ -93,13 +102,14 @@ class ClaudeLogMonitor: ObservableObject {
     }
     
     private func generateAgent(for fileURL: URL) -> String {
-        let path = fileURL.path
-        if let id = fileToAgentID[path] {
+        // Key by directory so multiple .jsonl files in the same project map to one agent
+        let dirPath = fileURL.deletingLastPathComponent().path
+        if let id = fileToAgentID[dirPath] {
             return id
         }
-        
+
         let id = UUID().uuidString
-        fileToAgentID[path] = id
+        fileToAgentID[dirPath] = id
         
         // Extrapolate project name from folder
         var folderName = fileURL.deletingLastPathComponent().lastPathComponent
@@ -116,6 +126,52 @@ class ClaudeLogMonitor: ObservableObject {
         
         publishState()
         return id
+    }
+    
+    // MARK: - Terminal Methods
+    
+    func openTerminal(for agent: Agent, in directory: URL) {
+        DispatchQueue.main.async {
+            // Avoid duplicate tabs for the same agent
+            if !self.terminalTabs.contains(where: { $0.agentId == agent.id }) {
+                let newTab = TerminalTab(agentId: agent.id, agentName: agent.projectName, directory: directory)
+                self.terminalTabs.append(newTab)
+                let launcher = TerminalLauncher(directory: directory)
+                self.terminalLaunchers[newTab.id.uuidString] = launcher
+            }
+            // Set active tab to this agent's tab
+            if let tab = self.terminalTabs.first(where: { $0.agentId == agent.id }) {
+                self.activeTerminalTabId = tab.id.uuidString
+            }
+        }
+    }
+    
+    /// Opens a standalone terminal tab not tied to any agent.
+    func openNewTerminal() {
+        DispatchQueue.main.async {
+            let homeDir = URL(fileURLWithPath: NSHomeDirectory())
+            let tabNumber = self.terminalTabs.count + 1
+            let newTab = TerminalTab(agentId: nil, agentName: "Shell \(tabNumber)", directory: homeDir)
+            self.terminalTabs.append(newTab)
+            let launcher = TerminalLauncher(directory: homeDir)
+            self.terminalLaunchers[newTab.id.uuidString] = launcher
+            self.activeTerminalTabId = newTab.id.uuidString
+        }
+    }
+    
+    func closeTerminal(for tabIdString: String) {
+        DispatchQueue.main.async {
+            self.terminalLaunchers[tabIdString]?.terminate()
+            self.terminalLaunchers.removeValue(forKey: tabIdString)
+            self.terminalTabs.removeAll { $0.id.uuidString == tabIdString }
+            if self.activeTerminalTabId == tabIdString {
+                self.activeTerminalTabId = self.terminalTabs.last?.id.uuidString
+            }
+        }
+    }
+    
+    func getLauncher(for tabIdString: String) -> TerminalLauncher? {
+        terminalLaunchers[tabIdString]
     }
     
     private func readNewLines(from fileURL: URL, offset: UInt64, newSize: UInt64) {
@@ -218,10 +274,15 @@ class ClaudeLogMonitor: ObservableObject {
             }
             
             if hasToolUse {
-                agent.status = .active
+                if agent.status != .needsApproval {
+                    agent.status = .active
+                }
                 cancelWaitingTimer(for: agentId)
                 if hasNonExemptTool {
-                    startPermissionTimer(for: agentId)
+                    // Only start if not already running a permission countdown
+                    if permissionTimers[agentId] == nil && agent.status != .needsApproval {
+                        startPermissionTimer(for: agentId)
+                    }
                 }
             } else {
                 startWaitingTimer(for: agentId)
@@ -265,6 +326,7 @@ class ClaudeLogMonitor: ObservableObject {
             }
             
         } else if type == "system" && (json["subtype"] as? String) == "turn_duration" {
+            let wasActive = agent.status == .active || agent.status == .needsApproval
             agent.status = .idle
             agent.activeToolIds.removeAll()
             agent.activeToolDescriptions.removeAll()
@@ -273,13 +335,13 @@ class ClaudeLogMonitor: ObservableObject {
             cancelWaitingTimer(for: agentId)
             notifiedApprovals.remove(agentId)
             updated = true
+            if wasActive && !isInitializing {
+                playSuccessSound()
+            }
             
         } else if type == "progress" {
-            // Can check if it's bash/mcp to restart permission timer.
-            // Simplified for dots: just refresh permission timer if we have one.
-            if permissionTimers[agentId] != nil {
-                startPermissionTimer(for: agentId)
-            }
+            // Progress records don't reset the permission timer anymore.
+            // This prevents "Active" status from being stuck due to frequent heartbeats.
         }
         
         agentMap[agentId] = agent
@@ -313,6 +375,12 @@ class ClaudeLogMonitor: ObservableObject {
         }
     }
     
+    private func playSuccessSound() {
+        DispatchQueue.main.async {
+            NSSound(named: NSSound.Name("Glass"))?.play()
+        }
+    }
+
     private func fireApprovalNotification(agent: Agent) {
         let content = UNMutableNotificationContent()
         content.title = "🔴 Approval Needed"
@@ -323,6 +391,11 @@ class ClaudeLogMonitor: ObservableObject {
             content.body = "A tool is waiting for permission."
         }
         content.sound = .default
+        
+        // Critical/TimeSensitive so it breaks through Focus modes
+        if #available(macOS 12.0, *) {
+            content.interruptionLevel = .timeSensitive
+        }
         
         let request = UNNotificationRequest(
             identifier: "approval-\(agent.id)",
