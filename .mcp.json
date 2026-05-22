@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "knowledge-mcp": {
+      "command": "/Users/leo/.nvm/versions/node/v24.12.0/bin/knowledge-mcp",
+      "args": ["serve"]
+    }
+  }
+}

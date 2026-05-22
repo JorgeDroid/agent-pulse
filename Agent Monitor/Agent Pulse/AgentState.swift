@@ -1,6 +1,7 @@
 import Foundation
+import os
 
-enum AgentStatus: String {
+enum AgentStatus: String, Codable {
     case active = "Active"
     case idle = "Idle"
     case needsApproval = "Needs Approval"
@@ -10,15 +11,15 @@ struct PendingApproval: Identifiable {
     let id: String          // tool_use id
     let toolName: String    // e.g. "Bash", "Edit", "Write"
     let description: String // human-readable description
-    let rawInput: [String: Any] // full input for detail display
+    let rawInput: [String: AnyCodable]
     let timestamp: Date
-    
+
     var commandPreview: String? {
-        rawInput["command"] as? String
+        rawInput["command"]?.asString
     }
-    
+
     var filePath: String? {
-        rawInput["file_path"] as? String
+        rawInput["file_path"]?.asString
     }
 }
 
@@ -27,23 +28,23 @@ struct Agent: Identifiable {
     let projectName: String
     var status: AgentStatus
     var lastUpdate: Date
-    
+
     // Track tools that are currently running to decide status
     var activeToolIds: Set<String> = []
-    
+
     // Map tool ID to friendly descriptions
     var activeToolDescriptions: [String: String] = [:]
-    
+
     // Pending approvals with full detail
     var pendingApprovals: [PendingApproval] = []
-    
+
     // Background agents are not counted for blocking
     var backgroundAgentToolIds: Set<String> = []
-    
+
     var currentForegroundToolCount: Int {
         activeToolIds.subtracting(backgroundAgentToolIds).count
     }
-    
+
     var currentActionText: String? {
         for id in activeToolIds {
             if let desc = activeToolDescriptions[id] {
@@ -52,7 +53,7 @@ struct Agent: Identifiable {
         }
         return nil
     }
-    
+
     var primaryApproval: PendingApproval? {
         pendingApprovals.first
     }
@@ -64,8 +65,100 @@ struct TerminalTab: Identifiable, Equatable {
     let agentId: String?
     let agentName: String
     let directory: URL
-    
+
     static func == (lhs: TerminalTab, rhs: TerminalTab) -> Bool {
         lhs.id == rhs.id
+    }
+}
+
+// MARK: - Thread-Safe State Manager (Actor pattern)
+
+actor StateManager {
+    private var agents: [String: Agent] = [:]
+    private var fileOffsets: [String: Int64] = [:]
+    private var permissionTimers: [String: Timer] = [:]
+    private var waitingTimers: [String: Timer] = [:]
+
+    // MARK: - Agent Access
+
+    func updateAgent(_ agent: Agent) {
+        agents[agent.id] = agent
+        PulseLogger.debug("Agent updated: \(agent.id) → \(agent.status)", category: .state)
+        PulseMetrics.increment("agentUpdates")
+    }
+
+    func getAgent(_ id: String) -> Agent? {
+        agents[id]
+    }
+
+    func allAgents() -> [Agent] {
+        Array(agents.values).sorted { $0.lastUpdate > $1.lastUpdate }
+    }
+
+    func removeAgent(_ id: String) {
+        agents.removeValue(forKey: id)
+        fileOffsets.removeValue(forKey: id)
+        PulseLogger.info("Agent removed: \(id)", category: .state)
+    }
+
+    func agentCount() -> Int {
+        agents.count
+    }
+
+    // MARK: - File Offset Tracking
+
+    func getFileOffset(_ filePath: String) -> Int64 {
+        fileOffsets[filePath] ?? 0
+    }
+
+    func setFileOffset(_ filePath: String, offset: Int64) {
+        fileOffsets[filePath] = offset
+    }
+
+    // MARK: - Timer Management
+
+    func setPermissionTimer(_ agentId: String, timer: Timer) {
+        permissionTimers[agentId] = timer
+        PulseLogger.debug("Permission timer started: \(agentId)", category: .state)
+    }
+
+    func cancelPermissionTimer(_ agentId: String) {
+        if let timer = permissionTimers.removeValue(forKey: agentId) {
+            timer.invalidate()
+            PulseLogger.debug("Permission timer cancelled: \(agentId)", category: .state)
+        }
+    }
+
+    func setWaitingTimer(_ agentId: String, timer: Timer) {
+        waitingTimers[agentId] = timer
+        PulseLogger.debug("Waiting timer started: \(agentId)", category: .state)
+    }
+
+    func cancelWaitingTimer(_ agentId: String) {
+        if let timer = waitingTimers.removeValue(forKey: agentId) {
+            timer.invalidate()
+            PulseLogger.debug("Waiting timer cancelled: \(agentId)", category: .state)
+        }
+    }
+
+    // MARK: - Cleanup
+
+    func cleanup() {
+        let agentCount = agents.count
+        let permCount = permissionTimers.count
+        let waitCount = waitingTimers.count
+        PulseLogger.info("State cleanup: \(agentCount) agents, \(permCount) permission timers, \(waitCount) waiting timers", category: .state)
+
+        permissionTimers.values.forEach { $0.invalidate() }
+        permissionTimers.removeAll()
+
+        waitingTimers.values.forEach { $0.invalidate() }
+        waitingTimers.removeAll()
+
+        agents.removeAll()
+        fileOffsets.removeAll()
+
+        PulseLogger.info("State cleanup complete", category: .state)
+        PulseMetrics.increment("cleanups")
     }
 }
