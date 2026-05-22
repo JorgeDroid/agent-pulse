@@ -86,17 +86,19 @@ struct AgentStateTests {
         let agent = Agent(
             id: "test-id",
             projectName: "Test",
+            source: .terminal,
             status: .idle,
             lastUpdate: now
         )
         #expect(agent.id == "test-id")
         #expect(agent.projectName == "Test")
+        #expect(agent.source == .terminal)
         #expect(agent.status == .idle)
     }
 
     @Test("Agent: Status transitions")
     func testStatusTransitions() {
-        var agent = Agent(id: "a1", projectName: "p1", status: .idle, lastUpdate: Date())
+        var agent = Agent(id: "a1", projectName: "p1", source: .web, status: .idle, lastUpdate: Date())
         #expect(agent.status == .idle)
 
         agent.status = .active

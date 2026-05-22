@@ -26,6 +26,7 @@ struct PendingApproval: Identifiable {
 struct Agent: Identifiable {
     let id: String
     let projectName: String
+    let source: AgentSource
     var status: AgentStatus
     var lastUpdate: Date
 

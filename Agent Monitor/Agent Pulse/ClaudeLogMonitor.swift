@@ -172,9 +172,11 @@ class ClaudeLogMonitor: ObservableObject {
             }
         }
         
-        let newAgent = Agent(id: id, projectName: folderName, status: .idle, lastUpdate: Date())
+        let source = AgentSource.detect(folderPath: dirPath)
+        let newAgent = Agent(id: id, projectName: folderName, source: source, status: .idle, lastUpdate: Date())
         agentMap[id] = newAgent
-        
+
+        PulseLogger.info("Agent created: \(id) source=\(source.displayName)", category: .monitoring)
         publishState()
         return id
     }
