@@ -309,6 +309,10 @@ struct AgentListView: View {
                 }
                 Spacer()
 
+                Text(agent.source.icon)
+                    .font(.system(size: 12))
+                    .opacity(0.6)
+
                 if agent.status == .needsApproval {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
