@@ -254,13 +254,16 @@ class ClaudeLogMonitor: ObservableObject {
                         let input = (block["input"] as? [String: Any]) ?? [:]
                         let description = formatTool(name: toolName, input: input)
                         agent.activeToolDescriptions[toolId] = description
-                        
+
+                        // Convert [String: Any] to [String: AnyCodable] for type safety
+                        let codableInput = convertToAnyCodable(input)
+
                         // Store pending approval detail
                         let approval = PendingApproval(
                             id: toolId,
                             toolName: toolName,
                             description: description,
-                            rawInput: input,
+                            rawInput: codableInput,
                             timestamp: Date()
                         )
                         agent.pendingApprovals.append(approval)
@@ -440,10 +443,40 @@ class ClaudeLogMonitor: ObservableObject {
         waitingTimers[agentId]?.invalidate()
         waitingTimers.removeValue(forKey: agentId)
     }
-    
+
     private func publishState() {
         DispatchQueue.main.async {
             self.agents = Array(self.agentMap.values).sorted(by: { $0.lastUpdate > $1.lastUpdate })
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func convertToAnyCodable(_ dict: [String: Any]) -> [String: AnyCodable] {
+        var result: [String: AnyCodable] = [:]
+        for (key, value) in dict {
+            result[key] = valueToAnyCodable(value)
+        }
+        return result
+    }
+
+    private func valueToAnyCodable(_ value: Any) -> AnyCodable {
+        if let str = value as? String {
+            return .string(str)
+        } else if let num = value as? Int {
+            return .int(num)
+        } else if let num = value as? Double {
+            return .double(num)
+        } else if let bool = value as? Bool {
+            return .bool(bool)
+        } else if let dict = value as? [String: Any] {
+            let codable = dict.mapValues { valueToAnyCodable($0) }
+            return .dictionary(codable)
+        } else if let arr = value as? [Any] {
+            let codable = arr.map { valueToAnyCodable($0) }
+            return .array(codable)
+        } else {
+            return .null
         }
     }
 }
