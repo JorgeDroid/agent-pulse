@@ -7,21 +7,37 @@ struct ContentView: View {
     @EnvironmentObject var floatingManager: FloatingWindowManager
     @State private var selectedApprovalAgent: Agent? = nil
     @State private var showActiveOnly: Bool = false
+    @State private var selectedSourceFilter: AgentSource? = nil
     
     var body: some View {
         VStack(spacing: 0) {
-            HeaderView(
-                canReset: accessManager.hasAccess,
-                isTesting: simulator.isTesting,
-                isPinned: floatingManager.isFloating,
-                onReset: resetAccess,
-                onToggleTestMode: toggleTestMode,
-                onTogglePin: togglePin,
-                showActiveOnly: $showActiveOnly,
-                playbackSpeed: simulator.playbackSpeed,
-                onToggleSpeed: { simulator.cycleSpeed() }
-            )
-            
+            VStack(spacing: 0) {
+                HeaderView(
+                    canReset: accessManager.hasAccess,
+                    isTesting: simulator.isTesting,
+                    isPinned: floatingManager.isFloating,
+                    onReset: resetAccess,
+                    onToggleTestMode: toggleTestMode,
+                    onTogglePin: togglePin,
+                    showActiveOnly: $showActiveOnly,
+                    playbackSpeed: simulator.playbackSpeed,
+                    onToggleSpeed: { simulator.cycleSpeed() }
+                )
+
+                if accessManager.hasAccess {
+                    HStack(spacing: 8) {
+                        Text(selectedSourceFilter?.displayName ?? "All Sources")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        SourceFilterMenu(selectedSourceFilter: $selectedSourceFilter)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                    .background(Color(NSColor.controlBackgroundColor))
+                }
+            }
+
             if simulator.isTesting {
                 Text("TEST MODE ACTIVE")
                     .font(.caption)
@@ -44,11 +60,14 @@ struct ContentView: View {
                     Spacer()
                 }
             } else {
-                let displayedAgents = showActiveOnly ? logMonitor.agents.filter { $0.status != .idle } : logMonitor.agents
-                if displayedAgents.isEmpty {
+                let filtered = logMonitor.agents
+                    .filter { !showActiveOnly || $0.status != .idle }
+                    .filter { selectedSourceFilter == nil || $0.source == selectedSourceFilter }
+
+                if filtered.isEmpty {
                     EmptyStateView()
                 } else {
-                    AgentListView(agents: displayedAgents, onAgentTap: { agent in
+                    AgentListView(agents: filtered, onAgentTap: { agent in
                         if agent.status == .needsApproval {
                             selectedApprovalAgent = agent
                         }
@@ -215,7 +234,7 @@ struct HeaderView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Toggle Active Only Filter")
-                
+
                 Button(action: onToggleTestMode) {
                     Image(systemName: isTesting ? "stop.circle.fill" : "play.circle.fill")
                         .foregroundColor(isTesting ? .red : .blue)
@@ -303,6 +322,28 @@ struct AgentListView: View {
             }
         }
         .listStyle(.plain)
+    }
+}
+
+// MARK: - Source Filter Menu
+
+struct SourceFilterMenu: View {
+    @Binding var selectedSourceFilter: AgentSource?
+
+    var body: some View {
+        Menu {
+            Button("All") { selectedSourceFilter = nil }
+            Divider()
+            Button("Terminal 💻") { selectedSourceFilter = .terminal }
+            Button("Web 🌐") { selectedSourceFilter = .web }
+            Button("IDE 🛠️") { selectedSourceFilter = .ide }
+            Button("Unknown ❓") { selectedSourceFilter = .unknown }
+        } label: {
+            Text(selectedSourceFilter?.icon ?? "🌐")
+                .font(.system(size: 12))
+        }
+        .buttonStyle(.plain)
+        .help("Filter by Agent Source")
     }
 }
 
