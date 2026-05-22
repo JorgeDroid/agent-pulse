@@ -12,6 +12,19 @@ struct JSONLRecord: Codable {
         case content
         case turnDuration = "turn_duration"
     }
+
+    init(type: String, content: [AnyCodable]? = nil, turnDuration: TimeInterval? = nil) {
+        self.type = type
+        self.content = content
+        self.turnDuration = turnDuration
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.type = try container.decode(String.self, forKey: .type)
+        self.content = try container.decodeIfPresent([AnyCodable].self, forKey: .content)
+        self.turnDuration = try container.decodeIfPresent(TimeInterval.self, forKey: .turnDuration)
+    }
 }
 
 // MARK: - Tool Use
@@ -51,7 +64,7 @@ struct ToolResult: Codable {
 
 // MARK: - AnyCodable Helper (for flexible JSON input)
 
-enum AnyCodable: Codable {
+enum AnyCodable: Codable, Equatable {
     case null
     case bool(Bool)
     case int(Int)
@@ -118,6 +131,16 @@ enum AnyCodable: Codable {
 
     var asArray: [AnyCodable]? {
         if case .array(let arr) = self { return arr }
+        return nil
+    }
+
+    var asInt: Int? {
+        if case .int(let int) = self { return int }
+        return nil
+    }
+
+    var asBool: Bool? {
+        if case .bool(let bool) = self { return bool }
         return nil
     }
 }
