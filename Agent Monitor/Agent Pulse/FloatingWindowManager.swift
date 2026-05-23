@@ -77,7 +77,18 @@ struct FloatingAgentView: View {
     @EnvironmentObject var logMonitor: ClaudeLogMonitor
     @EnvironmentObject var accessManager: FolderAccessManager
     @EnvironmentObject var simulator: SimulatorManager
-    @State private var selectedApprovalAgent: Agent? = nil
+    /// We bind to the agent's *id*, not the struct, so the card always re-reads
+    /// the latest snapshot from `logMonitor.agents`. Storing the `Agent` struct
+    /// captured a stale value — when the buffer-driven detector later replaced
+    /// the JSONL approval with the .ownedTerminal one (which has the actual
+    /// option list), the card kept rendering with the old empty-options
+    /// snapshot until the user dismissed and reselected.
+    @State private var selectedApprovalAgentId: String? = nil
+
+    private var selectedApprovalAgent: Agent? {
+        guard let id = selectedApprovalAgentId else { return nil }
+        return logMonitor.agents.first { $0.id == id }
+    }
 
     /// Callback to bring the terminal window to front
     let openTerminalWindow: () -> Void
@@ -112,13 +123,13 @@ struct FloatingAgentView: View {
                     agent: agent,
                     onApprove: {
                         logMonitor.approveAgent(agent.id)
-                        selectedApprovalAgent = nil
+                        selectedApprovalAgentId = nil
                     },
                     onSelectOption: { option in
                         logMonitor.sendApprovalOption(option, for: agent.id)
-                        selectedApprovalAgent = nil
+                        selectedApprovalAgentId = nil
                     },
-                    onDismiss: { selectedApprovalAgent = nil }
+                    onDismiss: { selectedApprovalAgentId = nil }
                 )
                 .transition(.asymmetric(
                     insertion: .move(edge: .bottom).combined(with: .opacity),
@@ -179,18 +190,17 @@ struct FloatingAgentView: View {
         .overlay(border)
         .cornerRadius(12)
         .shadow(color: .black.opacity(0.25), radius: 12, x: 0, y: 4)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: selectedApprovalAgent?.id)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: selectedApprovalAgentId)
         .onChange(of: logMonitor.agentNeedingApproval) { _, newVal in
-            if let agentId = newVal,
-               let agent = logMonitor.agents.first(where: { $0.id == agentId }) {
-                selectedApprovalAgent = agent
+            if let agentId = newVal {
+                selectedApprovalAgentId = agentId
             }
         }
     }
 
     private func handleAgentTap(_ agent: Agent) {
         if agent.status == .needsApproval {
-            selectedApprovalAgent = agent
+            selectedApprovalAgentId = agent.id
         } else {
             if let url = accessManager.monitoredFolderURL {
                 logMonitor.openTerminal(for: agent, in: url)
@@ -203,7 +213,7 @@ struct FloatingAgentView: View {
     private var border: some View {
         RoundedRectangle(cornerRadius: 12)
             .stroke(
-                selectedApprovalAgent != nil ? Color.red.opacity(0.5) : Color.white.opacity(0.12),
+                selectedApprovalAgentId != nil ? Color.red.opacity(0.5) : Color.white.opacity(0.12),
                 lineWidth: 1.5
             )
     }

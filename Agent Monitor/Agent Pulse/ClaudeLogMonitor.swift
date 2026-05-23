@@ -361,11 +361,16 @@ class ClaudeLogMonitor: ObservableObject {
         launcher.$liveState
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
+                NSLog("[Pulse] observeLiveState sink fired for \(agentId): state=\(state)")
                 guard let self = self, var agent = self.agentMap[agentId],
-                      agent.controlMode == .owned else { return }
+                      agent.controlMode == .owned else {
+                    NSLog("[Pulse] observeLiveState: guard failed (controlMode != .owned or agent missing)")
+                    return
+                }
 
                 switch state {
                 case .needsApproval(let prompt):
+                    NSLog("[Pulse] observeLiveState: setting agent.status = .needsApproval (\(prompt.options.count) options)")
                     let approval = PendingApproval(
                         id: UUID().uuidString,
                         toolName: "Prompt",
@@ -461,11 +466,36 @@ class ClaudeLogMonitor: ObservableObject {
         }
     }
 
+    /// Resolves the launcher associated with an agent. Tabs opened from Recent
+    /// Sessions have `agentId: nil`, so fall back to cwd / projectName matching —
+    /// the same logic `autoWireTerminalBridges` uses to wire the liveState bridge.
+    private func resolveLauncher(for agentId: String) -> TerminalLauncher? {
+        if let tab = terminalTabs.first(where: { $0.agentId == agentId }),
+           let launcher = terminalLaunchers[tab.id.uuidString] {
+            return launcher
+        }
+
+        guard let agent = agentMap[agentId] else { return nil }
+        let agentCwd = resolveAgentCwd(agentId: agentId)?.resolvingSymlinksInPath().path
+
+        for tab in terminalTabs {
+            let tabPath = tab.directory.resolvingSymlinksInPath().path
+            let cwdMatch = (agentCwd != nil) && (agentCwd == tabPath)
+            let nameMatch = tab.agentName == agent.projectName
+            if cwdMatch || nameMatch {
+                if let launcher = terminalLaunchers[tab.id.uuidString] {
+                    NSLog("[Pulse] resolveLauncher: \(cwdMatch ? "cwd" : "name") match for agent=\(agent.projectName) → tab=\(tab.agentName)")
+                    return launcher
+                }
+            }
+        }
+        return nil
+    }
+
     /// Sends an approval option directly into the PTY (e.g. "1\n" to answer
     /// a Claude Code permission prompt). Clears the agent's pending approval.
     func sendApprovalOption(_ option: ApprovalOption, for agentId: String) {
-        guard let tab = terminalTabs.first(where: { $0.agentId == agentId }),
-              let launcher = terminalLaunchers[tab.id.uuidString] else {
+        guard let launcher = resolveLauncher(for: agentId) else {
             PulseLogger.warning("sendApprovalOption: no launcher for agent \(agentId)", category: .state)
             PulseMetrics.increment("approvalsFailed")
             return

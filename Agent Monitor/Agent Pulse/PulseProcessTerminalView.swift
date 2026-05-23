@@ -18,21 +18,31 @@ final class PulseProcessTerminalView: LocalProcessTerminalView {
     /// Claude Code rendering a permission prompt.
     var onBell: (() -> Void)?
 
+    private var rangeChangedCount = 0
+    private var bellCount = 0
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         notifyUpdateChanges = true
+        NSLog("[Pulse] PulseProcessTerminalView init, notifyUpdateChanges=\(notifyUpdateChanges)")
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         notifyUpdateChanges = true
+        NSLog("[Pulse] PulseProcessTerminalView init(coder), notifyUpdateChanges=\(notifyUpdateChanges)")
     }
 
     override func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
+        rangeChangedCount += 1
+        if rangeChangedCount <= 5 || rangeChangedCount % 50 == 0 {
+            NSLog("[Pulse] rangeChanged #\(rangeChangedCount) y=\(startY)..\(endY) handler=\(onOutput != nil)")
+        }
         onOutput?()
     }
 
     override func scrolled(source: TerminalView, position: Double) {
+        NSLog("[Pulse] scrolled position=\(position) handler=\(onOutput != nil)")
         onOutput?()
     }
 
@@ -41,6 +51,8 @@ final class PulseProcessTerminalView: LocalProcessTerminalView {
     /// escape-sequence parser; the `TerminalViewDelegate.bell(source: TerminalView)`
     /// path is the downstream re-broadcast, which has only a default extension impl.
     override func bell(source: Terminal) {
+        bellCount += 1
+        NSLog("[Pulse] bell #\(bellCount) handler=\(onBell != nil)")
         super.bell(source: source)
         onBell?()
     }

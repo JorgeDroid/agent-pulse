@@ -353,19 +353,34 @@ struct TerminalPromptDetectorTests {
         #expect(result!.options[1].label == "New No")
     }
 
-    @Test("detect: options without a footer line")
-    func testOptionsWithoutFooter() {
+    @Test("detect: options without a footer line are REJECTED as false positives")
+    func testOptionsWithoutFooterRejected() {
+        // Claude Code's real prompts always include the "Esc to cancel" footer.
+        // Without it, the marker is likely text in scrollback (chat / code that
+        // happens to contain the literal phrase). Reject to avoid garbage matches.
         let buffer = """
         Do you want to proceed?
 
          ❯ 1. Yes
            2. No
         """
+        #expect(TerminalPromptDetector.detect(buffer) == nil)
+    }
 
-        let result = TerminalPromptDetector.detect(buffer)
-        #expect(result != nil)
-        #expect(result!.options.count == 2)
-        #expect(result!.footerSeen == false)
+    @Test("detect: scrollback false positive (chat text mentioning the phrase) is rejected")
+    func testScrollbackFalsePositive() {
+        // Simulates seeing the literal question phrase in conversation/code output
+        // followed by unrelated text — like my own messages quoting it.
+        let buffer = """
+        Some earlier output.
+        ⏺ Build green. Please tell me to trigger an approval prompt. The detector
+          asks "Do you want to proceed?" — once you say yes I'll grab the buffer
+          contents and we'll see exactly what is in there.
+        ──────────────────────────────────────────────────────────
+        ❯
+        ──────────────────────────────────────────────────────────
+        """
+        #expect(TerminalPromptDetector.detect(buffer) == nil)
     }
 
     // ── Negative / rejection cases ─────────────────────────────────
@@ -421,12 +436,123 @@ struct TerminalPromptDetectorTests {
         Do you want to proceed?
          ❯ 3. Skip
            7. Retry
+        Esc to cancel
         """
 
         let result = TerminalPromptDetector.detect(buffer)
         #expect(result != nil)
         #expect(result!.options[0].payload == "3\n")
         #expect(result!.options[1].payload == "7\n")
+    }
+
+    @Test("detect: accepts ASCII '>' as default marker (renderer fallback)")
+    func testAsciiGreaterThanMarker() {
+        let buffer = """
+        This command requires approval
+
+        Do you want to proceed?
+        > 1. Yes
+          2. Yes, and don't ask again for: say approval flow test *
+          3. No
+
+        Esc to cancel · Tab to amend · ctrl+e to explain
+        """
+
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.options.count == 3)
+        #expect(result!.options[0].isDefault == true)
+        #expect(result!.options[0].id == "1")
+        #expect(result!.options[0].label == "Yes")
+        #expect(result!.options[1].isDefault == false)
+        #expect(result!.options[2].label == "No")
+        #expect(result!.footerSeen == true)
+    }
+
+    @Test("detect: wrapped option label is absorbed as continuation")
+    func testWrappedOptionLabel() {
+        // Claude Code TUI wraps long option labels onto subsequent rows.
+        // Verify option 3 (No) is still found after option 2 spans 2 rows.
+        let buffer = """
+        Do you want to proceed?
+        > 1. Yes
+          2. Yes, and don't ask again for echo "test" and echo "exit=$?" commands in
+            /Users/leo/Documents/cody/agent-monitor
+          3. No
+
+        Esc to cancel · Tab to amend · ctrl+e to explain
+        """
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.options.count == 3)
+        #expect(result!.options[0].label == "Yes")
+        #expect(result!.options[1].id == "2")
+        #expect(result!.options[1].label.contains("don't ask again"))
+        #expect(result!.options[1].label.contains("/Users/leo/Documents/cody/agent-monitor"))
+        #expect(result!.options[2].id == "3")
+        #expect(result!.options[2].label == "No")
+        #expect(result!.footerSeen == true)
+    }
+
+    @Test("detect: option label safety-capped if continuation absurdly long")
+    func testWrappedOptionLabelCap() {
+        let huge = String(repeating: "x", count: 600)
+        let buffer = """
+        Do you want to proceed?
+        > 1. Yes
+          2. Maybe
+            \(huge)
+          3. No
+        Esc to cancel
+        """
+        let result = TerminalPromptDetector.detect(buffer)
+        // Detection should still succeed and not eat option 3
+        #expect(result != nil)
+        #expect(result!.options.count == 3)
+        #expect(result!.options[2].id == "3")
+    }
+
+    // MARK: - Generic / AskUserQuestion shape
+
+    @Test("detect: AskUserQuestion prompt shape (custom question + multi-line option descriptions)")
+    func testAskUserQuestionShape() {
+        let buffer = """
+        GSD update
+
+        Proceed with the GSD update to 1.42.3?
+        > 1. Yes, update now
+             Run the npm installer to upgrade GSD from 1.41.2 to 1.42.3
+          2. No, cancel
+             Skip the update — also keeps our in-progress Agent Pulse work as-is
+          3. Type something.
+          4. Chat about this
+
+        Enter to select · ↑/↓ to navigate · Esc to cancel
+        """
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.questionLine == "Proceed with the GSD update to 1.42.3?")
+        #expect(result!.options.count == 4)
+        #expect(result!.options[0].id == "1")
+        #expect(result!.options[0].isDefault == true)
+        #expect(result!.options[0].label.contains("Yes, update now"))
+        #expect(result!.options[0].label.contains("Run the npm installer"))
+        #expect(result!.options[1].label.contains("No, cancel"))
+        #expect(result!.options[1].label.contains("Skip the update"))
+        #expect(result!.options[2].label == "Type something.")
+        #expect(result!.options[3].label == "Chat about this")
+    }
+
+    @Test("detect: custom question without ? still rejected (sanity check)")
+    func testNonQuestionRejected() {
+        let buffer = """
+        Some heading text
+        1. Option A
+        2. Option B
+        Esc to cancel
+        """
+        // No `?` on the line above options → not a real prompt.
+        #expect(TerminalPromptDetector.detect(buffer) == nil)
     }
 }
 
