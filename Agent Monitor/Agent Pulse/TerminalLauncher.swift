@@ -97,9 +97,15 @@ class TerminalLauncher: ObservableObject {
             PulseLogger.info("liveState: startup → streaming", category: .terminal)
         case .streaming:
             break
-        case .quiet, .needsApproval:
+        case .quiet:
             liveState = .streaming
-            PulseLogger.info("liveState: → streaming (was \(liveState))", category: .terminal)
+            PulseLogger.info("liveState: quiet → streaming", category: .terminal)
+        case .needsApproval:
+            // Don't leave .needsApproval on spurious output — the prompt text
+            // is still in the buffer. Reschedule the quiet timer; the next
+            // detection run will re-evaluate and transition if the prompt
+            // actually disappeared.
+            PulseLogger.info("liveState: staying needsApproval, rescheduling timer", category: .terminal)
         }
 
         quietTimer?.invalidate()

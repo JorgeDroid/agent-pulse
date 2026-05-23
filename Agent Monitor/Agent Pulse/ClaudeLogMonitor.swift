@@ -653,7 +653,8 @@ class ClaudeLogMonitor: ObservableObject {
                         // Convert [String: Any] to [String: AnyCodable] for type safety
                         let codableInput = convertToAnyCodable(input)
 
-                        // Store pending approval detail
+                        // Store pending approval detail — only for .watching agents;
+                        // .owned agents get their approvals from the buffer detector.
                         let approval = PendingApproval(
                             id: toolId,
                             toolName: toolName,
@@ -662,7 +663,9 @@ class ClaudeLogMonitor: ObservableObject {
                             timestamp: Date(),
                             source: .jsonl(rawInput: codableInput)
                         )
-                        agent.pendingApprovals.append(approval)
+                        if agent.controlMode != .owned {
+                            agent.pendingApprovals.append(approval)
+                        }
 
                         PulseLogger.debug("Tool use recorded: \(toolName) [\(toolId)] for agent \(agent.projectName)", category: .parse)
                         PulseMetrics.increment("toolsProcessed")
@@ -676,7 +679,7 @@ class ClaudeLogMonitor: ObservableObject {
             }
             
             if hasToolUse {
-                if agent.status != .needsApproval {
+                if agent.controlMode != .owned, agent.status != .needsApproval {
                     agent.status = .active
                 }
                 cancelWaitingTimer(for: agentId)
@@ -687,7 +690,9 @@ class ClaudeLogMonitor: ObservableObject {
                     }
                 }
             } else {
-                startWaitingTimer(for: agentId)
+                if agent.controlMode != .owned {
+                    startWaitingTimer(for: agentId)
+                }
             }
             
         } else if type == "user" {
@@ -723,11 +728,13 @@ class ClaudeLogMonitor: ObservableObject {
                     }
                     agent.activeToolIds.removeAll()
                     agent.activeToolDescriptions.removeAll()
-                    agent.pendingApprovals.removeAll()
                     agent.backgroundAgentToolIds.removeAll()
+                    if agent.controlMode != .owned {
+                        agent.pendingApprovals.removeAll()
+                        notifiedApprovals.remove(agentId)
+                    }
                     cancelPermissionTimer(for: agentId)
                     cancelWaitingTimer(for: agentId)
-                    notifiedApprovals.remove(agentId)
                     updated = true
                 }
             } else if let contentString = (json["content"] as? String) ?? (json["message"] as? [String: Any])?["content"] as? String, !contentString.isEmpty {
@@ -735,11 +742,13 @@ class ClaudeLogMonitor: ObservableObject {
                 PulseLogger.debug("String user message; resetting agent state for \(agent.projectName)", category: .parse)
                 agent.activeToolIds.removeAll()
                 agent.activeToolDescriptions.removeAll()
-                agent.pendingApprovals.removeAll()
                 agent.backgroundAgentToolIds.removeAll()
+                if agent.controlMode != .owned {
+                    agent.pendingApprovals.removeAll()
+                    notifiedApprovals.remove(agentId)
+                }
                 cancelPermissionTimer(for: agentId)
                 cancelWaitingTimer(for: agentId)
-                notifiedApprovals.remove(agentId)
                 updated = true
             }
             
@@ -747,13 +756,17 @@ class ClaudeLogMonitor: ObservableObject {
             if (json["subtype"] as? String) == "turn_duration" {
                 let wasActive = agent.status == .active || agent.status == .needsApproval
                 let duration = (json["turn_duration"] as? TimeInterval) ?? 0
-                agent.status = .idle
+                // For .owned agents, the buffer-driven detector owns status/pendingApprovals.
+                // Only reset tool tracking; leave status alone.
+                if agent.controlMode != .owned {
+                    agent.status = .idle
+                    agent.pendingApprovals.removeAll()
+                    notifiedApprovals.remove(agentId)
+                }
                 agent.activeToolIds.removeAll()
                 agent.activeToolDescriptions.removeAll()
-                agent.pendingApprovals.removeAll()
                 cancelPermissionTimer(for: agentId)
                 cancelWaitingTimer(for: agentId)
-                notifiedApprovals.remove(agentId)
                 updated = true
                 PulseLogger.info("Turn completed for agent \(agent.projectName) (duration: \(String(format: "%.2f", duration))s)", category: .state)
                 PulseMetrics.recordTimer("turnDuration", duration: duration)
@@ -767,7 +780,17 @@ class ClaudeLogMonitor: ObservableObject {
             PulseLogger.debug("Progress record: \(agent.projectName)", category: .parse)
         }
         
-        agentMap[agentId] = agent
+        // Write back: for .owned agents, only merge tool tracking fields to avoid
+        // overwriting buffer-driven status/pendingApprovals set on the main thread.
+        if agent.controlMode == .owned, var current = agentMap[agentId] {
+            current.activeToolIds = agent.activeToolIds
+            current.activeToolDescriptions = agent.activeToolDescriptions
+            current.backgroundAgentToolIds = agent.backgroundAgentToolIds
+            current.lastUpdate = agent.lastUpdate
+            agentMap[agentId] = current
+        } else {
+            agentMap[agentId] = agent
+        }
         
         if updated {
             publishState()
@@ -879,7 +902,8 @@ class ClaudeLogMonitor: ObservableObject {
     private func startWaitingTimer(for agentId: String) {
         waitingTimers[agentId]?.invalidate()
         waitingTimers[agentId] = Timer.scheduledTimer(withTimeInterval: textIdleDelay, repeats: false) { [weak self] _ in
-            guard let self = self, var agent = self.agentMap[agentId] else { return }
+            guard let self = self, var agent = self.agentMap[agentId],
+                  agent.controlMode != .owned else { return }
             agent.status = .idle
             self.agentMap[agentId] = agent
             self.publishState()
