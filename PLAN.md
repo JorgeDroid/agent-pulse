@@ -4,9 +4,26 @@ Implements the fix for both bugs in [[007-approval-flow-incomplete]] using a red
 
 ---
 
-## ⏸ Status (paused 2026-05-22 ~23:45)
+## ⏸ Status (resumed 2026-05-23)
 
-**Resume from Phase F manual verification.** All code phases are complete.
+**Phase G — Critical SwiftTerm wiring fix in progress.** Manual verification revealed buffer-driven detection chain was silently broken at the source.
+
+### Phase G — Root cause of widget-stays-blue bug
+
+`LocalProcessTerminalView` consumes the entire `terminalDelegate` slot (`MacLocalTerminalView.swift:85`: `terminalDelegate = self`) and only forwards a subset to `processDelegate` (`sizeChanged`, `setTerminalTitle`, `hostCurrentDirectoryUpdate`, `processTerminated`). The protocol methods we need — `rangeChanged`, `scrolled`, `bell` — are either overridden as empty stubs (rangeChanged, scrolled) or fall through to `NSSound.beep()` (bell default extension). They **never** reach `processDelegate` and thus **never** reach our Coordinator. Additionally, `notifyUpdateChanges` defaults to `false`, so `rangeChanged` would not fire even if the delegate path were correct.
+
+**Fix**: Introduce `PulseProcessTerminalView: LocalProcessTerminalView` that:
+1. Overrides `rangeChanged`, `scrolled`, `bell` to forward to closure handlers owned by `TerminalLauncher`.
+2. Sets `notifyUpdateChanges = true` on construction so `rangeChanged` actually fires.
+3. Continues to call super for `bell` so the system beep is preserved.
+
+`TerminalLauncher.makeOrReuseView` instantiates this subclass and wires `output/bell` handlers directly to its own `didReceiveOutput()` / `didReceiveBell()` methods — bypassing the broken Coordinator path entirely. The Coordinator wiring for these methods stays in place as a no-op fallback (harmless) for any future SwiftTerm update that flips the delegate semantics.
+
+**Secondary fix (autoWireTerminalBridges)**: matched `storageDir == tabPath`, but storage dir is `~/.claude/projects/-Users-…` while tab path is the real project cwd. Now uses `resolveAgentCwd(agentId:)`.
+
+**Tests**: `TerminalPromptDetectorTests` covers literal Claude Code prompt fixtures (numbered options with `❯`, `Esc to cancel` footer, multi-line spacing, no-match cases).
+
+### Earlier phase status
 
 | Phase | Status | Notes |
 |---|---|---|

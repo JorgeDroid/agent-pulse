@@ -5,7 +5,7 @@ import AppKit
 struct NativeTerminalView: NSViewRepresentable {
     @ObservedObject var launcher: TerminalLauncher
     
-    func makeNSView(context: Context) -> LocalProcessTerminalView {
+    func makeNSView(context: Context) -> PulseProcessTerminalView {
         // The launcher owns the NSView across SwiftUI rebuilds — first call starts the
         // process, subsequent calls (e.g. switching back to a previously-active tab) reuse
         // the same view without restarting or replaying the startup command.
@@ -17,8 +17,8 @@ struct NativeTerminalView: NSViewRepresentable {
 
         return terminalView
     }
-    
-    func updateNSView(_ nsView: LocalProcessTerminalView, context: Context) {
+
+    func updateNSView(_ nsView: PulseProcessTerminalView, context: Context) {
         // Re-focus when switching tabs
         if nsView.window?.firstResponder != nsView {
             DispatchQueue.main.async {

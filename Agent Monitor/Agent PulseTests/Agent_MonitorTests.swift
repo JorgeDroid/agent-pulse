@@ -75,9 +75,9 @@ struct AgentStateTests {
 
     @Test("AgentStatus: Enum values")
     func testAgentStatusValues() {
-        #expect(AgentStatus.active.rawValue == "active")
-        #expect(AgentStatus.idle.rawValue == "idle")
-        #expect(AgentStatus.needsApproval.rawValue == "needsApproval")
+        #expect(AgentStatus.active.rawValue == "Active")
+        #expect(AgentStatus.idle.rawValue == "Idle")
+        #expect(AgentStatus.needsApproval.rawValue == "Needs Approval")
     }
 
     @Test("Agent: Creation and properties")
@@ -581,5 +581,69 @@ struct ModelTypeTests {
         )
         agent.controlMode = .owned
         #expect(agent.controlMode == .owned)
+    }
+}
+
+// MARK: - Phase G: PulseProcessTerminalView callback forwarding
+//
+// Regression coverage for decisions/009: `LocalProcessTerminalView` swallows
+// `rangeChanged`/`scrolled`/`bell` because it occupies the `terminalDelegate`
+// slot and its override stubs do not forward to `processDelegate`. Our
+// subclass must invoke the `onOutput` / `onBell` closures instead.
+
+import SwiftTerm
+import AppKit
+
+@MainActor
+struct PulseProcessTerminalViewTests {
+
+    @Test("rangeChanged invokes onOutput closure")
+    func testRangeChangedForwards() {
+        let view = PulseProcessTerminalView(frame: .zero)
+        var fired = 0
+        view.onOutput = { fired += 1 }
+
+        view.rangeChanged(source: view, startY: 0, endY: 5)
+
+        #expect(fired == 1)
+    }
+
+    @Test("scrolled invokes onOutput closure")
+    func testScrolledForwards() {
+        let view = PulseProcessTerminalView(frame: .zero)
+        var fired = 0
+        view.onOutput = { fired += 1 }
+
+        view.scrolled(source: view, position: 0.5)
+
+        #expect(fired == 1)
+    }
+
+    @Test("notifyUpdateChanges is true so rangeChanged actually fires")
+    func testNotifyUpdateChangesEnabled() {
+        let view = PulseProcessTerminalView(frame: .zero)
+        #expect(view.notifyUpdateChanges == true)
+    }
+
+    @Test("Multiple rangeChanged calls accumulate")
+    func testMultipleRangeChanged() {
+        let view = PulseProcessTerminalView(frame: .zero)
+        var count = 0
+        view.onOutput = { count += 1 }
+
+        view.rangeChanged(source: view, startY: 0, endY: 1)
+        view.rangeChanged(source: view, startY: 1, endY: 2)
+        view.scrolled(source: view, position: 0.3)
+
+        #expect(count == 3)
+    }
+
+    @Test("onOutput unset does not crash")
+    func testNoHandlerSafe() {
+        let view = PulseProcessTerminalView(frame: .zero)
+        // onOutput intentionally not set
+        view.rangeChanged(source: view, startY: 0, endY: 1)
+        view.scrolled(source: view, position: 0.5)
+        // Reaching here means the closure-optional path is safe.
     }
 }

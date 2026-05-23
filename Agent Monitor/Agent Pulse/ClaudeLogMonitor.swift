@@ -68,7 +68,9 @@ class ClaudeLogMonitor: ObservableObject {
         // from recent sessions before the agent was created, and re-wires after
         // app restart (terminals don't persist, but agents re-created by scanner
         // need the bridge re-established when the user opens a terminal again).
-        Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+        // 2-second cadence keeps user-visible "stays blue" latency small while
+        // staying cheap (resolveAgentCwd reads at most 64KB of JSONL header).
+        Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.autoWireTerminalBridges()
         }
 
@@ -213,6 +215,11 @@ class ClaudeLogMonitor: ObservableObject {
 
         PulseLogger.info("Agent created: \(id) source=\(source.displayName)", category: .monitoring)
         publishState()
+        // Eagerly try to bridge any tab opened before this agent was created.
+        // The periodic autoWire timer is the safety net; this closes the race
+        // when the user opens a Recent Session and a prompt arrives before
+        // the 5-second tick.
+        DispatchQueue.main.async { [weak self] in self?.autoWireTerminalBridges() }
         return id
     }
     
@@ -413,22 +420,40 @@ class ClaudeLogMonitor: ObservableObject {
     /// Periodic check: for every open terminal tab, ensure its agent is .owned
     /// and the liveState bridge is wired. Handles terminals opened from recent
     /// sessions (before the agent was created) and app-restart scenarios.
+    ///
+    /// Matches by, in priority order:
+    ///   1. `tab.agentId` when present
+    ///   2. agent's real project cwd (read from JSONL) == tab.directory
+    ///   3. projectName fallback (last resort — names can collide across projects)
+    ///
+    /// Prior to 2026-05-23 this matched `storageDir == tabPath`, which always
+    /// failed because storageDir is `~/.claude/projects/-Users-…` while the
+    /// tab path is the real project cwd. See decisions/009 for context.
     private func autoWireTerminalBridges() {
         for tab in terminalTabs {
             guard let launcher = terminalLaunchers[tab.id.uuidString] else { continue }
 
-            // Match by agentId if set
             if let agentId = tab.agentId, agentMap[agentId] != nil {
                 ensureOwnedBridge(for: agentId, tabId: tab.id.uuidString, launcher: launcher)
                 continue
             }
 
-            // Match by directory: find agent whose project dir matches the tab
             let tabPath = tab.directory.resolvingSymlinksInPath().path
+            var matched = false
             for (agentId, agent) in agentMap {
-                let agentDir = fileToAgentID.first(where: { $0.value == agentId })?.key ?? ""
-                let resolvedAgentDir = URL(fileURLWithPath: agentDir).resolvingSymlinksInPath().path
-                if resolvedAgentDir == tabPath || agent.projectName == tab.agentName {
+                let agentCwd = resolveAgentCwd(agentId: agentId)?.resolvingSymlinksInPath().path
+                if agentCwd == tabPath {
+                    PulseLogger.info("autoWire: cwd match tab=\(tab.agentName) → agent=\(agent.projectName)", category: .monitoring)
+                    ensureOwnedBridge(for: agentId, tabId: tab.id.uuidString, launcher: launcher)
+                    matched = true
+                    break
+                }
+            }
+            if matched { continue }
+
+            for (agentId, agent) in agentMap {
+                if agent.projectName == tab.agentName {
+                    PulseLogger.info("autoWire: name match tab=\(tab.agentName) → agent=\(agent.projectName)", category: .monitoring)
                     ensureOwnedBridge(for: agentId, tabId: tab.id.uuidString, launcher: launcher)
                     break
                 }

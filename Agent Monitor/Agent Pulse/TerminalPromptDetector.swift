@@ -44,7 +44,14 @@ enum TerminalPromptDetector {
 
             if let option = parseOptionLine(stripped) {
                 options.append(option)
-            } else if !options.isEmpty {
+                continue
+            }
+
+            // Claude Code renders a blank line between the option list and the
+            // footer. Don't terminate on blanks — only break when we see a
+            // non-blank, non-option, non-footer line after options have started.
+            let isBlank = stripped.trimmingCharacters(in: .whitespaces).isEmpty
+            if !options.isEmpty && !isBlank {
                 break
             }
         }

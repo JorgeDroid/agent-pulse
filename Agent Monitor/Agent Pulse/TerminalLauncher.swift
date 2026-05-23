@@ -11,7 +11,7 @@ enum LiveTerminalState: Equatable {
 }
 
 class TerminalLauncher: ObservableObject {
-    private(set) var terminalView: LocalProcessTerminalView?
+    private(set) var terminalView: PulseProcessTerminalView?
     private let directory: URL
     private let startupCommand: String?
     @Published var isRunning: Bool = false
@@ -29,13 +29,19 @@ class TerminalLauncher: ObservableObject {
     /// shell process + startup command) on first call. Subsequent calls reuse the same
     /// view so SwiftUI can tear down and re-instantiate `NativeTerminalView` on tab
     /// switches without re-starting the process or re-sending the startup command.
-    func makeOrReuseView(processDelegate: LocalProcessTerminalViewDelegate) -> LocalProcessTerminalView {
+    ///
+    /// Uses `PulseProcessTerminalView` (subclass) so `rangeChanged` / `scrolled` / `bell`
+    /// are routed to closures wired below — `LocalProcessTerminalView` swallows these
+    /// callbacks and they never reach `processDelegate`. See decisions/009.
+    func makeOrReuseView(processDelegate: LocalProcessTerminalViewDelegate) -> PulseProcessTerminalView {
         if let existing = terminalView {
             existing.processDelegate = processDelegate
             return existing
         }
-        let view = LocalProcessTerminalView(frame: .zero)
+        let view = PulseProcessTerminalView(frame: .zero)
         view.processDelegate = processDelegate
+        view.onOutput = { [weak self] in self?.didReceiveOutput() }
+        view.onBell = { [weak self] in self?.didReceiveBell() }
         self.terminalView = view
         startProcess()
         if let cmd = startupCommand {
