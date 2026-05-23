@@ -308,9 +308,6 @@ class ClaudeLogMonitor: ObservableObject {
             let dirURL = fileURL.deletingLastPathComponent()
             let dirPath = dirURL.path
 
-            // Skip dirs that already have an active agent
-            if fileToAgentID[dirPath] != nil { continue }
-
             let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
 
             if let existing = dirActivity[dirPath] {
@@ -320,12 +317,14 @@ class ClaudeLogMonitor: ObservableObject {
             }
         }
 
+        let openTabPaths = Set(terminalTabs.compactMap { $0.directory.path })
         let sessions = dirActivity.map { (dirPath, pair) -> RecentSession in
             let (dirURL, date) = pair
             let projectName = deriveProjectName(from: dirURL)
             let source = AgentSource.detect(folderPath: dirPath)
             return RecentSession(id: dirPath, projectName: projectName, directoryURL: dirURL, lastActivity: date, source: source)
         }
+        .filter { !openTabPaths.contains($0.directoryURL.path) }
         .sorted { $0.lastActivity > $1.lastActivity }
         .prefix(10)
 
