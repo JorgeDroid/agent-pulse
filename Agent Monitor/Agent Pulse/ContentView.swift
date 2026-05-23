@@ -71,13 +71,14 @@ struct ContentView: View {
                         if agent.status == .needsApproval {
                             selectedApprovalAgent = agent
                         }
-                        
+
                         // Open terminal for this agent
                         if let url = accessManager.monitoredFolderURL {
                             logMonitor.openTerminal(for: agent, in: url)
                         }
                     })
                 }
+                RecentSessionsView()
             }
             
             if !logMonitor.terminalTabs.isEmpty {
@@ -348,6 +349,79 @@ struct SourceFilterMenu: View {
         }
         .buttonStyle(.plain)
         .help("Filter by Agent Source")
+    }
+}
+
+// MARK: - Recent Sessions Section
+
+struct RecentSessionsView: View {
+    @EnvironmentObject var logMonitor: ClaudeLogMonitor
+    @State private var isExpanded: Bool = true
+
+    var body: some View {
+        if !logMonitor.recentSessions.isEmpty {
+            VStack(spacing: 0) {
+                Button(action: { withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() } }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(.secondary)
+                        Text("Recientes (\(logMonitor.recentSessions.count))")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(Color(NSColor.controlBackgroundColor))
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    ForEach(logMonitor.recentSessions) { session in
+                        RecentSessionRow(session: session)
+                        Divider().padding(.leading, 16)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct RecentSessionRow: View {
+    @EnvironmentObject var logMonitor: ClaudeLogMonitor
+    let session: RecentSession
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(session.projectName)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.primary.opacity(0.7))
+                    .lineLimit(1)
+                Text(session.lastActivity, style: .relative)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Text(session.source.icon)
+                .font(.system(size: 11))
+                .opacity(0.5)
+            Button(action: { logMonitor.openTerminalForRecentSession(session) }) {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundColor(.blue.opacity(0.8))
+            }
+            .buttonStyle(.plain)
+            .help("Open terminal in this project")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.5))
     }
 }
 

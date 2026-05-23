@@ -60,6 +60,14 @@ struct Agent: Identifiable {
     }
 }
 
+struct RecentSession: Identifiable {
+    let id: String
+    let projectName: String
+    let directoryURL: URL
+    let lastActivity: Date
+    let source: AgentSource
+}
+
 struct TerminalTab: Identifiable, Equatable {
     let id: UUID = UUID()
     /// nil when this is a standalone shell tab (not tied to an agent)

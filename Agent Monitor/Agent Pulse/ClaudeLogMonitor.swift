@@ -6,7 +6,8 @@ import UserNotifications
 class ClaudeLogMonitor: ObservableObject {
     @Published var agents: [Agent] = []
     @Published var agentNeedingApproval: String? = nil
-    
+    @Published var recentSessions: [RecentSession] = []
+
     // Terminal Management
     @Published var terminalTabs: [TerminalTab] = []
     @Published var activeTerminalTabId: String? = nil
@@ -24,9 +25,12 @@ class ClaudeLogMonitor: ObservableObject {
     // File path to Agent ID mapping
     private var fileToAgentID: [String: String] = [:]
     private var agentMap: [String: Agent] = [:]
-    
+
     // Tracking sizes
     private var fileOffsets: [String: UInt64] = [:]
+
+    // Root URL for recent sessions scanning
+    private var monitoredRootURL: URL?
     
     // Timers
     private var pollTimer: Timer?
@@ -39,6 +43,8 @@ class ClaudeLogMonitor: ObservableObject {
     
     func startMonitoring(in rootURL: URL) {
         stopMonitoring()
+
+        monitoredRootURL = rootURL
 
         // Initial scan to save offsets and not trigger past states
         isInitializing = true
@@ -108,6 +114,8 @@ class ClaudeLogMonitor: ObservableObject {
         agentMap.removeAll()
         fileToAgentID.removeAll()
         fileOffsets.removeAll()
+        monitoredRootURL = nil
+        recentSessions.removeAll()
         publishState()
     }
     
@@ -147,6 +155,19 @@ class ClaudeLogMonitor: ObservableObject {
         }
     }
     
+    private func deriveProjectName(from folderURL: URL) -> String {
+        var folderName = folderURL.lastPathComponent
+        let components = folderURL.pathComponents
+        if components.count > 3 && components[0] == "/" && components[1] == "Users" {
+            if components.count > 4 {
+                folderName = components.dropFirst(3).joined(separator: "/").replacingOccurrences(of: "/", with: "-")
+            } else {
+                folderName = components.last ?? folderName
+            }
+        }
+        return folderName
+    }
+
     private func generateAgent(for fileURL: URL) -> String {
         // Key by directory so multiple .jsonl files in the same project map to one agent
         let dirPath = fileURL.deletingLastPathComponent().path
@@ -157,21 +178,9 @@ class ClaudeLogMonitor: ObservableObject {
         let id = UUID().uuidString
         fileToAgentID[dirPath] = id
 
-        // Extrapolate project name from folder path using URL components (robust to dashes in names)
         let folderURL = fileURL.deletingLastPathComponent()
-        var folderName = folderURL.lastPathComponent
+        let folderName = deriveProjectName(from: folderURL)
 
-        // If path starts with /Users/username/..., extract from 3rd component onwards
-        let components = folderURL.pathComponents
-        if components.count > 3 && components[0] == "/" && components[1] == "Users" {
-            // Skip /Users/username/Documents (or similar), take everything after
-            if components.count > 4 {
-                folderName = components.dropFirst(3).joined(separator: "/").replacingOccurrences(of: "/", with: "-")
-            } else {
-                folderName = components.last ?? folderName
-            }
-        }
-        
         let source = AgentSource.detect(folderPath: dirPath)
         let newAgent = Agent(id: id, projectName: folderName, source: source, status: .idle, lastUpdate: Date())
         agentMap[id] = newAgent
@@ -207,6 +216,23 @@ class ClaudeLogMonitor: ObservableObject {
             let newTab = TerminalTab(agentId: nil, agentName: "Shell \(tabNumber)", directory: homeDir)
             self.terminalTabs.append(newTab)
             let launcher = TerminalLauncher(directory: homeDir)
+            self.terminalLaunchers[newTab.id.uuidString] = launcher
+            self.activeTerminalTabId = newTab.id.uuidString
+        }
+    }
+
+    /// Opens a terminal for a recent session.
+    func openTerminalForRecentSession(_ session: RecentSession) {
+        DispatchQueue.main.async {
+            // If this session became active between scans, find its tab
+            if let agentId = self.fileToAgentID[session.id],
+               let tab = self.terminalTabs.first(where: { $0.agentId == agentId }) {
+                self.activeTerminalTabId = tab.id.uuidString
+                return
+            }
+            let newTab = TerminalTab(agentId: nil, agentName: session.projectName, directory: session.directoryURL)
+            self.terminalTabs.append(newTab)
+            let launcher = TerminalLauncher(directory: session.directoryURL)
             self.terminalLaunchers[newTab.id.uuidString] = launcher
             self.activeTerminalTabId = newTab.id.uuidString
         }
@@ -261,6 +287,50 @@ class ClaudeLogMonitor: ObservableObject {
         } catch {
             PulseLogger.error("Failed to read lines from \(fileURL.path): \(error)", category: .parse)
             PulseMetrics.increment("fileReadErrors")
+        }
+    }
+
+    private func loadRecentSessions() {
+        guard let rootURL = monitoredRootURL else { return }
+
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: rootURL,
+                                            includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+                                            options: [.skipsPackageDescendants]) else { return }
+
+        var dirActivity: [String: (URL, Date)] = [:]
+
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension == "jsonl",
+                  !fileURL.path.contains("/subagents/"),
+                  fileURL.path.contains("/projects/") else { continue }
+
+            let dirURL = fileURL.deletingLastPathComponent()
+            let dirPath = dirURL.path
+
+            // Skip dirs that already have an active agent
+            if fileToAgentID[dirPath] != nil { continue }
+
+            let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
+
+            if let existing = dirActivity[dirPath] {
+                if modDate > existing.1 { dirActivity[dirPath] = (dirURL, modDate) }
+            } else {
+                dirActivity[dirPath] = (dirURL, modDate)
+            }
+        }
+
+        let sessions = dirActivity.map { (dirPath, pair) -> RecentSession in
+            let (dirURL, date) = pair
+            let projectName = deriveProjectName(from: dirURL)
+            let source = AgentSource.detect(folderPath: dirPath)
+            return RecentSession(id: dirPath, projectName: projectName, directoryURL: dirURL, lastActivity: date, source: source)
+        }
+        .sorted { $0.lastActivity > $1.lastActivity }
+        .prefix(10)
+
+        DispatchQueue.main.async {
+            self.recentSessions = Array(sessions)
         }
     }
     
@@ -612,6 +682,7 @@ class ClaudeLogMonitor: ObservableObject {
     private func publishState() {
         DispatchQueue.main.async {
             self.agents = Array(self.agentMap.values).sorted(by: { $0.lastUpdate > $1.lastUpdate })
+            self.loadRecentSessions()
         }
     }
 
