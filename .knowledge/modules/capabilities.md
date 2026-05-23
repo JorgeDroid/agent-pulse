@@ -14,6 +14,14 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Groups multiple .jsonl files in same project folder → single Agent entity
 - Derives agent name from folder path
 
+### Recent Sessions Discovery (added 2026-05-22)
+- Independent 5s timer (`recentSessionsTimer`) scans `~/.claude/projects/` for all `.jsonl` files
+- Dedupes by directory (newest mod date wins per project)
+- Excludes directories that already have an open terminal tab (normalized via `resolvingSymlinksInPath`)
+- Sorted by mod date, limited to 10
+- Pure `computeRecentSessions(rootURL:openTabPaths:)` for unit-testable scanning logic
+- Published as `@Published var recentSessions: [RecentSession]` for SwiftUI binding
+
 ### Tool Use Tracking
 - Parses JSONL for tool_use blocks (assistant messages)
 - Recognizes: Bash, Edit, Write, Read, Glob, Grep, WebFetch, WebSearch, Task, Agent, AskUserQuestion, NotebookEdit
@@ -58,6 +66,14 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Tap to open terminal for agent
 - Filter toggle: show active only (non-idle)
 
+### Recent Sessions Section (added 2026-05-22)
+- Collapsible "Recientes (N)" header below the active agents list
+- Chevron toggle for expand/collapse (expanded by default)
+- Each row shows: clock icon + project name + relative time (e.g. "hace 2h") + source icon + blue play button
+- Play button opens a new standalone terminal tab in that project's directory via `openTerminalForRecentSession`
+- Excludes sessions that already have an open tab (uses path normalization to handle /tmp ↔ /private/tmp symlinks)
+- Lets users quickly re-enter projects without grant-access flow each time
+
 ### Approval Detail
 - Full-screen modal with approval context
 - Tool icon + name + description
@@ -96,6 +112,10 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Allows stress-testing UI responsiveness
 - Useful for demo/presentation scenarios
 
+### Standalone Swift Test Scripts
+- For logic that can't run in Xcode test target (e.g., code signing failures with Team IDs), pure functions can be validated via standalone Swift scripts that copy the function + fixtures into `/tmp/test_*.swift`
+- Used during Recent Sessions development to verify 7 invariants (sorting, dedup, exclusion, filtering, limits) before integrating with the app
+
 ## Access & Permissions
 
 ### Folder Access Workflow
@@ -124,6 +144,7 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Efficient offset-based tailing (no re-reading entire file)
 - Detects appends within 1 second
 - Handles large files (8KB warm-start for efficiency)
+- Robust JSONL parsing: empty lines and malformed JSON skipped silently (degraded to debug logs)
 
 ### Approval Flag File
 - Writes `/tmp/claude-agent-monitor/approve.flag` on approval
@@ -144,6 +165,7 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Halo glow effect around pulsing dots
 - Transition animations for approval card (slide up + fade)
 - Smooth tab switching in terminal
+- Recent Sessions section expand/collapse with easeInOut(0.2s)
 
 ### Sound Notifications
 - "Glass" sound on agent completion (success signal)
@@ -176,6 +198,7 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 ### CPU
 - Idle: <1% (no file changes)
 - Active monitoring: ~2-5% (depends on log volume)
+- Recent sessions scan: ~1% per 5s tick (enumerator on ~/.claude/projects/)
 - Test mode 4.0x: ~10-15% (aggressive parsing)
 - Animations run on 60 FPS CADisplayLink (macOS default)
 
@@ -190,6 +213,7 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Typical offset movement: 1-10 KB per second
 - No caching (files re-read from fresh offset)
 - Test simulation writes ~100 KB/s at 4.0x playback
+- Recent sessions enumeration: 1 full directory walk every 5s (no file reads, only attributes)
 
 ## Limitations & Future
 
@@ -200,6 +224,7 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - No persistent log storage
 - Bash syntax highlighting is basic
 - Terminal is local shell only (no SSH support)
+- Recent Sessions list limited to 10 entries (no pagination/search)
 
 ### Planned Enhancements
 - Persistence layer for historical agent logs
@@ -208,3 +233,4 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Customizable status definitions
 - Plugin system for tool handlers
 - Export agent activity reports
+- Recent Sessions: search/filter, pagination, pinned favorites

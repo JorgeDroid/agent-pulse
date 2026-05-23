@@ -130,3 +130,133 @@ struct ConstantsTests {
         #expect(Constants.Simulator.playbackSpeeds.contains(2.0))
     }
 }
+
+struct RecentSessionsTests {
+
+    private func makeTempProjectsRoot() throws -> URL {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("recent-sessions-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        return tempRoot
+    }
+
+    private func makeJsonl(in projectsRoot: URL, projectName: String, modDate: Date = Date()) throws -> URL {
+        let projectDir = projectsRoot.appendingPathComponent("projects/\(projectName)", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        let jsonl = projectDir.appendingPathComponent("\(UUID().uuidString).jsonl")
+        try "{\"type\":\"system\"}\n".write(to: jsonl, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: modDate], ofItemAtPath: jsonl.path)
+        return jsonl
+    }
+
+    @Test("computeRecentSessions: returns sessions sorted by recency")
+    func testRecentSessionsSorted() throws {
+        let root = try makeTempProjectsRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        _ = try makeJsonl(in: root, projectName: "old", modDate: Date(timeIntervalSinceNow: -3600))
+        _ = try makeJsonl(in: root, projectName: "newest", modDate: Date())
+        _ = try makeJsonl(in: root, projectName: "medium", modDate: Date(timeIntervalSinceNow: -60))
+
+        let monitor = ClaudeLogMonitor()
+        let sessions = monitor.computeRecentSessions(rootURL: root, openTabPaths: [])
+
+        #expect(sessions.count == 3)
+        #expect(sessions[0].projectName.contains("newest"))
+        #expect(sessions[1].projectName.contains("medium"))
+        #expect(sessions[2].projectName.contains("old"))
+    }
+
+    @Test("computeRecentSessions: excludes paths with open tabs")
+    func testRecentSessionsExcludesOpenTabs() throws {
+        let root = try makeTempProjectsRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let openJsonl = try makeJsonl(in: root, projectName: "open-one")
+        _ = try makeJsonl(in: root, projectName: "closed-one")
+
+        let openDir = openJsonl.deletingLastPathComponent().path
+        let monitor = ClaudeLogMonitor()
+        let sessions = monitor.computeRecentSessions(rootURL: root, openTabPaths: [openDir])
+
+        #expect(sessions.count == 1)
+        #expect(sessions[0].projectName.contains("closed-one"))
+    }
+
+    @Test("computeRecentSessions: limits to 10 sessions")
+    func testRecentSessionsLimit() throws {
+        let root = try makeTempProjectsRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for i in 0..<15 {
+            _ = try makeJsonl(in: root, projectName: "project-\(i)", modDate: Date(timeIntervalSinceNow: TimeInterval(-i * 60)))
+        }
+
+        let monitor = ClaudeLogMonitor()
+        let sessions = monitor.computeRecentSessions(rootURL: root, openTabPaths: [])
+
+        #expect(sessions.count == 10)
+    }
+
+    @Test("computeRecentSessions: dedupes multiple jsonl files in same project dir")
+    func testRecentSessionsDedupes() throws {
+        let root = try makeTempProjectsRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        _ = try makeJsonl(in: root, projectName: "multi-file")
+        _ = try makeJsonl(in: root, projectName: "multi-file")
+        _ = try makeJsonl(in: root, projectName: "multi-file")
+
+        let monitor = ClaudeLogMonitor()
+        let sessions = monitor.computeRecentSessions(rootURL: root, openTabPaths: [])
+
+        #expect(sessions.count == 1)
+    }
+
+    @Test("computeRecentSessions: ignores files outside /projects/")
+    func testRecentSessionsIgnoresNonProjects() throws {
+        let root = try makeTempProjectsRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let otherDir = root.appendingPathComponent("other-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherDir, withIntermediateDirectories: true)
+        try "{\"type\":\"system\"}".write(to: otherDir.appendingPathComponent("test.jsonl"), atomically: true, encoding: .utf8)
+
+        _ = try makeJsonl(in: root, projectName: "valid")
+
+        let monitor = ClaudeLogMonitor()
+        let sessions = monitor.computeRecentSessions(rootURL: root, openTabPaths: [])
+
+        #expect(sessions.count == 1)
+        #expect(sessions[0].projectName.contains("valid"))
+    }
+
+    @Test("computeRecentSessions: ignores /subagents/ jsonl files")
+    func testRecentSessionsIgnoresSubagents() throws {
+        let root = try makeTempProjectsRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let subDir = root.appendingPathComponent("projects/main/subagents", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try "{\"type\":\"system\"}".write(to: subDir.appendingPathComponent("sub.jsonl"), atomically: true, encoding: .utf8)
+
+        _ = try makeJsonl(in: root, projectName: "regular")
+
+        let monitor = ClaudeLogMonitor()
+        let sessions = monitor.computeRecentSessions(rootURL: root, openTabPaths: [])
+
+        #expect(sessions.count == 1)
+        #expect(sessions[0].projectName.contains("regular"))
+    }
+
+    @Test("computeRecentSessions: empty root returns empty array")
+    func testRecentSessionsEmptyRoot() throws {
+        let root = try makeTempProjectsRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let monitor = ClaudeLogMonitor()
+        let sessions = monitor.computeRecentSessions(rootURL: root, openTabPaths: [])
+
+        #expect(sessions.isEmpty)
+    }
+}

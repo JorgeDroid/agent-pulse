@@ -37,6 +37,7 @@ class ClaudeLogMonitor: ObservableObject {
     private var permissionTimers: [String: Timer] = [:]
     private var waitingTimers: [String: Timer] = [:]
     private var cleanupTimer: Timer?
+    private var recentSessionsTimer: Timer?
     
     let permissionDelay: TimeInterval = 5.0
     let textIdleDelay: TimeInterval = 5.0
@@ -51,11 +52,19 @@ class ClaudeLogMonitor: ObservableObject {
         scanDirectory(at: rootURL, initial: true)
         isInitializing = false
 
+        // Load recent sessions immediately so the UI has data on launch
+        loadRecentSessions()
+
         // Clean up stale flag files on startup
         cleanupOldFlagFiles()
 
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.scanDirectory(at: rootURL, initial: false)
+        }
+
+        // Refresh recent sessions every 5 seconds (cheaper than scanDirectory's file reads)
+        recentSessionsTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            self?.loadRecentSessions()
         }
 
         // Cleanup stale flag files every 5 minutes
@@ -83,6 +92,13 @@ class ClaudeLogMonitor: ObservableObject {
             cleanupTimer?.invalidate()
             cleanupTimer = nil
             PulseLogger.debug("Cleanup timer invalidated", category: .monitoring)
+        }
+
+        // Invalidate and clear recent sessions timer
+        if recentSessionsTimer != nil {
+            recentSessionsTimer?.invalidate()
+            recentSessionsTimer = nil
+            PulseLogger.debug("Recent sessions timer invalidated", category: .monitoring)
         }
 
         // Invalidate all permission timers
@@ -290,13 +306,28 @@ class ClaudeLogMonitor: ObservableObject {
         }
     }
 
-    private func loadRecentSessions() {
-        guard let rootURL = monitoredRootURL else { return }
+    func loadRecentSessions() {
+        guard let rootURL = monitoredRootURL else {
+            PulseLogger.debug("loadRecentSessions: no monitoredRootURL", category: .monitoring)
+            return
+        }
 
+        let computed = computeRecentSessions(rootURL: rootURL, openTabPaths: Set(terminalTabs.compactMap { $0.directory.path }))
+
+        PulseLogger.info("loadRecentSessions: found \(computed.count) sessions in \(rootURL.path)", category: .monitoring)
+
+        DispatchQueue.main.async {
+            self.recentSessions = computed
+        }
+    }
+
+    /// Pure function: scan a root URL and compute recent sessions list.
+    /// Exposed for testability.
+    func computeRecentSessions(rootURL: URL, openTabPaths: Set<String>) -> [RecentSession] {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(at: rootURL,
                                             includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
-                                            options: [.skipsPackageDescendants]) else { return }
+                                            options: [.skipsPackageDescendants]) else { return [] }
 
         var dirActivity: [String: (URL, Date)] = [:]
 
@@ -317,20 +348,22 @@ class ClaudeLogMonitor: ObservableObject {
             }
         }
 
-        let openTabPaths = Set(terminalTabs.compactMap { $0.directory.path })
+        // Normalize open tab paths (resolve symlinks like /tmp → /private/tmp)
+        let normalizedOpenPaths = Set(openTabPaths.map {
+            URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
+        })
+
         let sessions = dirActivity.map { (dirPath, pair) -> RecentSession in
             let (dirURL, date) = pair
             let projectName = deriveProjectName(from: dirURL)
             let source = AgentSource.detect(folderPath: dirPath)
             return RecentSession(id: dirPath, projectName: projectName, directoryURL: dirURL, lastActivity: date, source: source)
         }
-        .filter { !openTabPaths.contains($0.directoryURL.path) }
+        .filter { !normalizedOpenPaths.contains($0.directoryURL.resolvingSymlinksInPath().path) }
         .sorted { $0.lastActivity > $1.lastActivity }
         .prefix(10)
 
-        DispatchQueue.main.async {
-            self.recentSessions = Array(sessions)
-        }
+        return Array(sessions)
     }
     
     private func formatTool(name: String, input: [String: Any]) -> String {
