@@ -367,12 +367,15 @@ class ClaudeLogMonitor: ObservableObject {
     }
     
     private func parseRecord(agentId: String, line: String, lineNumber: Int = 0, fileName: String = "unknown") {
+        let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmedLine.isEmpty else { return }
+
         guard var agent = agentMap[agentId] else {
             PulseLogger.warning("Agent not found: \(agentId)", category: .parse)
             return
         }
 
-        guard let data = line.data(using: .utf8) else {
+        guard let data = trimmedLine.data(using: .utf8) else {
             PulseLogger.error("Failed to encode line to UTF-8 [\(fileName):\(lineNumber)]", category: .parse)
             PulseMetrics.increment("parseErrors")
             return
@@ -381,13 +384,13 @@ class ClaudeLogMonitor: ObservableObject {
         let json: [String: Any]
         do {
             guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                PulseLogger.warning("JSON is not a dictionary [\(fileName):\(lineNumber)]", category: .parse)
+                PulseLogger.debug("JSON is not a dictionary [\(fileName):\(lineNumber)]", category: .parse)
                 PulseMetrics.increment("parseErrors")
                 return
             }
             json = parsed
         } catch {
-            PulseLogger.warning("Failed to parse JSON [\(fileName):\(lineNumber)]: \(error)", category: .parse)
+            PulseLogger.debug("Skipped invalid JSON line [\(fileName):\(lineNumber)]", category: .parse)
             PulseMetrics.increment("parseErrors")
             return
         }
