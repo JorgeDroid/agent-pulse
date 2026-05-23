@@ -64,6 +64,14 @@ class ClaudeLogMonitor: ObservableObject {
             self?.scanDirectory(at: rootURL, initial: false)
         }
 
+        // Wire any open terminal tabs to their agents — handles terminals opened
+        // from recent sessions before the agent was created, and re-wires after
+        // app restart (terminals don't persist, but agents re-created by scanner
+        // need the bridge re-established when the user opens a terminal again).
+        Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            self?.autoWireTerminalBridges()
+        }
+
         // Refresh recent sessions every 5 seconds (cheaper than scanDirectory's file reads)
         recentSessionsTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             self?.loadRecentSessions()
@@ -400,6 +408,32 @@ class ClaudeLogMonitor: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+    }
+
+    /// Periodic check: for every open terminal tab, ensure its agent is .owned
+    /// and the liveState bridge is wired. Handles terminals opened from recent
+    /// sessions (before the agent was created) and app-restart scenarios.
+    private func autoWireTerminalBridges() {
+        for tab in terminalTabs {
+            guard let launcher = terminalLaunchers[tab.id.uuidString] else { continue }
+
+            // Match by agentId if set
+            if let agentId = tab.agentId, agentMap[agentId] != nil {
+                ensureOwnedBridge(for: agentId, tabId: tab.id.uuidString, launcher: launcher)
+                continue
+            }
+
+            // Match by directory: find agent whose project dir matches the tab
+            let tabPath = tab.directory.resolvingSymlinksInPath().path
+            for (agentId, agent) in agentMap {
+                let agentDir = fileToAgentID.first(where: { $0.value == agentId })?.key ?? ""
+                let resolvedAgentDir = URL(fileURLWithPath: agentDir).resolvingSymlinksInPath().path
+                if resolvedAgentDir == tabPath || agent.projectName == tab.agentName {
+                    ensureOwnedBridge(for: agentId, tabId: tab.id.uuidString, launcher: launcher)
+                    break
+                }
+            }
+        }
     }
 
     /// Sends an approval option directly into the PTY (e.g. "1\n" to answer
