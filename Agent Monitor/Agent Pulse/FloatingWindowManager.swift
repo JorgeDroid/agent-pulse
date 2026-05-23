@@ -114,6 +114,10 @@ struct FloatingAgentView: View {
                         logMonitor.approveAgent(agent.id)
                         selectedApprovalAgent = nil
                     },
+                    onSelectOption: { option in
+                        logMonitor.sendApprovalOption(option, for: agent.id)
+                        selectedApprovalAgent = nil
+                    },
                     onDismiss: { selectedApprovalAgent = nil }
                 )
                 .transition(.asymmetric(
@@ -124,7 +128,7 @@ struct FloatingAgentView: View {
             } else if !accessManager.hasAccess {
                 OnboardingView()
                     .environmentObject(accessManager)
-            } else if logMonitor.agents.isEmpty {
+            } else if logMonitor.agents.isEmpty && logMonitor.recentSessions.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "moon.zzz")
                         .font(.system(size: 20))
@@ -137,14 +141,22 @@ struct FloatingAgentView: View {
                 .padding(.vertical, 16)
             } else {
                 ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(logMonitor.agents) { agent in
-                            AgentOverlayRow(agent: agent)
-                                .contentShape(Rectangle())
-                                .onTapGesture { handleAgentTap(agent) }
+                    VStack(spacing: 0) {
+                        if !logMonitor.agents.isEmpty {
+                            VStack(spacing: 4) {
+                                ForEach(logMonitor.agents) { agent in
+                                    AgentOverlayRow(agent: agent)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { handleAgentTap(agent) }
+                                }
+                            }
+                            .padding(.vertical, 8)
+                        }
+
+                        if !logMonitor.recentSessions.isEmpty {
+                            RecentSessionsView()
                         }
                     }
-                    .padding(.vertical, 8)
                 }
             }
 
@@ -202,6 +214,7 @@ struct FloatingAgentView: View {
 struct CompactApprovalCard: View {
     let agent: Agent
     let onApprove: () -> Void
+    let onSelectOption: ((ApprovalOption) -> Void)?
     let onDismiss: () -> Void
 
     var body: some View {
@@ -276,19 +289,77 @@ struct CompactApprovalCard: View {
             }
 
             // Row 4: action buttons
-            HStack(spacing: 8) {
-                Button(action: onApprove) {
-                    Label("Approve", systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(maxWidth: .infinity)
+            if let options = agent.primaryApproval?.options, !options.isEmpty {
+                if options.count <= 2 {
+                    HStack(spacing: 6) {
+                        ForEach(options) { option in
+                            if option.isDefault {
+                                Button {
+                                    onSelectOption?(option)
+                                } label: {
+                                    Text("\(option.id). \(option.label)")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                                .controlSize(.small)
+                            } else {
+                                Button {
+                                    onSelectOption?(option)
+                                } label: {
+                                    Text("\(option.id). \(option.label)")
+                                        .font(.system(size: 11, weight: .regular))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(options) { option in
+                            if option.isDefault {
+                                Button {
+                                    onSelectOption?(option)
+                                } label: {
+                                    Text("\(option.id). \(option.label)")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                                .controlSize(.small)
+                            } else {
+                                Button {
+                                    onSelectOption?(option)
+                                } label: {
+                                    Text("\(option.id). \(option.label)")
+                                        .font(.system(size: 11, weight: .regular))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .controlSize(.small)
-
-                Button("Dismiss", action: onDismiss)
-                    .buttonStyle(.bordered)
+            } else {
+                HStack(spacing: 8) {
+                    Button(action: onApprove) {
+                        Label("Approve", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
                     .controlSize(.small)
+
+                    Button("Dismiss", action: onDismiss)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
             }
         }
         .padding(12)
@@ -343,7 +414,12 @@ struct AgentOverlayRow: View {
 
             Spacer()
 
-            if agent.status == .needsApproval {
+            if agent.controlMode == .watching {
+                Text("Watching")
+                    .font(.system(size: 9))
+                    .foregroundColor(.secondary.opacity(0.6))
+                    .italic()
+            } else if agent.status == .needsApproval {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
                     .font(.system(size: 10))

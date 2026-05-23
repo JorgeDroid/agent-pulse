@@ -4,6 +4,7 @@ import Foundation
 struct ApprovalDetailView: View {
     let agent: Agent
     let onApprove: () -> Void
+    let onSelectOption: ((ApprovalOption) -> Void)?
     let onDismiss: () -> Void
 
     @State private var isCommandExpanded = false
@@ -129,30 +130,79 @@ struct ApprovalDetailView: View {
             Divider().opacity(0.3)
             
             // Action buttons
-            HStack(spacing: 12) {
-                Button(action: onApprove) {
-                    Label("Approve", systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+            if let options = agent.primaryApproval?.options, !options.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(options) { option in
+                        if option.isDefault {
+                            Button {
+                                PulseLogger.info("Approval option tapped: \(option.id) (\(option.label))", category: .ui)
+                                onSelectOption?(option)
+                            } label: {
+                                HStack {
+                                    Image(systemName: "return")
+                                        .font(.system(size: 10))
+                                    Text("\(option.id). \(option.label)")
+                                        .font(.system(size: 12, weight: .bold))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                        } else {
+                            Button {
+                                PulseLogger.info("Approval option tapped: \(option.id) (\(option.label))", category: .ui)
+                                onSelectOption?(option)
+                            } label: {
+                                Text("\(option.id). \(option.label)")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    Button(action: onDismiss) {
+                        Text("Dismiss")
+                            .font(.system(size: 12))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                
-                Button(action: onDismiss) {
-                    Text("Dismiss")
-                        .font(.system(size: 12))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+
+                Text("Sends your choice directly to the terminal.")
+                    .font(.system(size: 8))
+                    .foregroundColor(.secondary.opacity(0.6))
+                    .italic()
+                    .frame(maxWidth: .infinity, alignment: .center)
+            } else {
+                HStack(spacing: 12) {
+                    Button(action: onApprove) {
+                        Label("Approve", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+
+                    Button(action: onDismiss) {
+                        Text("Dismiss")
+                            .font(.system(size: 12))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
+
+                Text("Approve writes a flag file that Claude Code Hooks can read.")
+                    .font(.system(size: 8))
+                    .foregroundColor(.secondary.opacity(0.6))
+                    .italic()
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
-            
-            Text("Approve writes a flag file that Claude Code Hooks can read.")
-                .font(.system(size: 8))
-                .foregroundColor(.secondary.opacity(0.6))
-                .italic()
-                .frame(maxWidth: .infinity, alignment: .center)
         }
         .padding(16)
         .frame(maxWidth: .infinity)

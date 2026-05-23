@@ -6,18 +6,15 @@ struct NativeTerminalView: NSViewRepresentable {
     @ObservedObject var launcher: TerminalLauncher
     
     func makeNSView(context: Context) -> LocalProcessTerminalView {
-        let terminalView = LocalProcessTerminalView(frame: .zero)
-        
-        // We set the processDelegate to handle lifecycle and resizing.
-        terminalView.processDelegate = context.coordinator
-        
-        launcher.setup(view: terminalView)
-        
-        // Request focus after the view is added to the window
+        // The launcher owns the NSView across SwiftUI rebuilds — first call starts the
+        // process, subsequent calls (e.g. switching back to a previously-active tab) reuse
+        // the same view without restarting or replaying the startup command.
+        let terminalView = launcher.makeOrReuseView(processDelegate: context.coordinator)
+
         DispatchQueue.main.async {
             terminalView.window?.makeFirstResponder(terminalView)
         }
-        
+
         return terminalView
     }
     
@@ -73,7 +70,9 @@ struct NativeTerminalView: NSViewRepresentable {
             }
         }
         
-        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
+            parent.launcher.didReceiveOutput()
+        }
         
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
             // LocalProcessTerminalView has a send(data:) method that forwards to terminal.send
@@ -82,10 +81,16 @@ struct NativeTerminalView: NSViewRepresentable {
             }
         }
         
-        func scrolled(source: TerminalView, position: Double) {}
+        func scrolled(source: TerminalView, position: Double) {
+            parent.launcher.didReceiveOutput()
+        }
         func handlePop(source: TerminalView) {}
-        func handleBell(source: TerminalView) {}
-        func requestRedraw(source: TerminalView) {}
+        func handleBell(source: TerminalView) {
+            parent.launcher.didReceiveBell()
+        }
+        func requestRedraw(source: TerminalView) {
+            parent.launcher.didReceiveOutput()
+        }
         func showCursor(source: TerminalView) {}
         func hideCursor(source: TerminalView) {}
     }

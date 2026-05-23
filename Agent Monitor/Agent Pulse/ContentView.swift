@@ -123,6 +123,10 @@ struct ContentView: View {
                     logMonitor.approveAgent(agent.id)
                     selectedApprovalAgent = nil
                 },
+                onSelectOption: { option in
+                    logMonitor.sendApprovalOption(option, for: agent.id)
+                    selectedApprovalAgent = nil
+                },
                 onDismiss: {
                     selectedApprovalAgent = nil
                 }
@@ -313,6 +317,13 @@ struct AgentListView: View {
                 Text(agent.source.icon)
                     .font(.system(size: 12))
                     .opacity(0.6)
+
+                if agent.controlMode == .watching {
+                    Text("Watching")
+                        .font(.system(size: 9))
+                        .foregroundColor(.secondary.opacity(0.6))
+                        .italic()
+                }
 
                 if agent.status == .needsApproval {
                     Image(systemName: "exclamationmark.triangle.fill")

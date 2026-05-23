@@ -7,19 +7,43 @@ enum AgentStatus: String, Codable {
     case needsApproval = "Needs Approval"
 }
 
+enum ControlMode: Equatable {
+    case owned
+    case watching
+}
+
+enum ApprovalSource: Equatable {
+    case ownedTerminal(prompt: DetectedPrompt)
+    case jsonl(rawInput: [String: AnyCodable])
+}
+
 struct PendingApproval: Identifiable {
     let id: String          // tool_use id
     let toolName: String    // e.g. "Bash", "Edit", "Write"
     let description: String // human-readable description
     let rawInput: [String: AnyCodable]
     let timestamp: Date
+    let source: ApprovalSource
 
     var commandPreview: String? {
-        rawInput["command"]?.asString
+        if case .jsonl(let input) = source {
+            return input["command"]?.asString
+        }
+        return rawInput["command"]?.asString
     }
 
     var filePath: String? {
-        rawInput["file_path"]?.asString
+        if case .jsonl(let input) = source {
+            return input["file_path"]?.asString
+        }
+        return rawInput["file_path"]?.asString
+    }
+
+    var options: [ApprovalOption]? {
+        if case .ownedTerminal(let prompt) = source {
+            return prompt.options
+        }
+        return nil
     }
 }
 
@@ -29,6 +53,7 @@ struct Agent: Identifiable {
     let source: AgentSource
     var status: AgentStatus
     var lastUpdate: Date
+    var controlMode: ControlMode = .watching
 
     // Track tools that are currently running to decide status
     var activeToolIds: Set<String> = []
@@ -66,6 +91,7 @@ struct RecentSession: Identifiable {
     let directoryURL: URL
     let lastActivity: Date
     let source: AgentSource
+    var sessionId: String?
 }
 
 struct TerminalTab: Identifiable, Equatable {

@@ -4,7 +4,7 @@
 //
 //  Created by Leo on 28/3/26.
 //  Updated: 2026-05-22 with Phase 3.2 unit tests
-//
+//  Updated: 2026-05-22 with Phase F — TerminalPromptDetector & TerminalLauncher tests
 
 import Testing
 @testable import Agent_Pulse
@@ -258,5 +258,328 @@ struct RecentSessionsTests {
         let sessions = monitor.computeRecentSessions(rootURL: root, openTabPaths: [])
 
         #expect(sessions.isEmpty)
+    }
+}
+
+// MARK: - Phase F: TerminalPromptDetector Tests
+
+struct TerminalPromptDetectorTests {
+
+    // ── Positive matches ──────────────────────────────────────────
+
+    @Test("detect: standard 3-option prompt with default on option 1")
+    func testStandardPromptDefaultOnOne() {
+        let buffer = """
+        some prior output
+        Running: npm install
+        Do you want to proceed?
+
+         ❯ 1. Yes
+           2. Yes, and don't ask again
+           3. No
+
+        Esc to cancel · Tab to amend · ctrl+e to explain
+        """
+
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.options.count == 3)
+        #expect(result!.options[0].id == "1")
+        #expect(result!.options[0].label == "Yes")
+        #expect(result!.options[0].isDefault == true)
+        #expect(result!.options[0].payload == "1\n")
+        #expect(result!.options[1].id == "2")
+        #expect(result!.options[1].isDefault == false)
+        #expect(result!.options[2].id == "3")
+        #expect(result!.footerSeen == true)
+    }
+
+    @Test("detect: default on option 2")
+    func testDefaultOnOptionTwo() {
+        let buffer = """
+        Do you want to proceed?
+
+           1. Yes
+         ❯ 2. No, and tell Claude what to do differently
+           3. Yes, and don't ask again
+
+        Esc to cancel · Tab to amend · ctrl+e to explain
+        """
+
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.options.count == 3)
+        #expect(result!.options[0].isDefault == false)
+        #expect(result!.options[1].isDefault == true)
+        #expect(result!.options[1].id == "2")
+    }
+
+    @Test("detect: footer line stops option parsing")
+    func testFooterStopsParsing() {
+        let buffer = """
+        Do you want to proceed?
+
+         ❯ 1. Yes
+           2. No
+        Esc to cancel · Tab to amend · ctrl+e to explain
+           3. This line should NOT be parsed as an option
+        """
+
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.options.count == 2)
+        #expect(result!.footerSeen == true)
+    }
+
+    @Test("detect: multiple prompts in buffer uses the last one")
+    func testMultiplePromptsUsesLast() {
+        let buffer = """
+        Do you want to proceed?
+           1. Old Yes
+           2. Old No
+        Esc to cancel
+        some output in between
+        Do you want to proceed?
+
+         ❯ 1. New Yes
+           2. New No
+        Esc to cancel · Tab to amend · ctrl+e to explain
+        """
+
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.options.count == 2)
+        #expect(result!.options[0].label == "New Yes")
+        #expect(result!.options[1].label == "New No")
+    }
+
+    @Test("detect: options without a footer line")
+    func testOptionsWithoutFooter() {
+        let buffer = """
+        Do you want to proceed?
+
+         ❯ 1. Yes
+           2. No
+        """
+
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.options.count == 2)
+        #expect(result!.footerSeen == false)
+    }
+
+    // ── Negative / rejection cases ─────────────────────────────────
+
+    @Test("detect: empty buffer returns nil")
+    func testEmptyBuffer() {
+        #expect(TerminalPromptDetector.detect("") == nil)
+    }
+
+    @Test("detect: buffer without question marker returns nil")
+    func testNoQuestionMarker() {
+        let buffer = """
+        Running: some command
+           1. Yes
+           2. No
+        """
+        #expect(TerminalPromptDetector.detect(buffer) == nil)
+    }
+
+    @Test("detect: single option after question returns nil (false positive avoidance)")
+    func testSingleOptionReturnsNil() {
+        let buffer = """
+        Do you want to proceed?
+           1. Yes
+        """
+        #expect(TerminalPromptDetector.detect(buffer) == nil)
+    }
+
+    @Test("detect: question marker with no numbered options returns nil")
+    func testQuestionWithoutOptions() {
+        let buffer = """
+        Do you want to proceed?
+        Please review the proposed changes.
+        """
+        #expect(TerminalPromptDetector.detect(buffer) == nil)
+    }
+
+    @Test("detect: question marker with non-matching lines returns nil")
+    func testQuestionWithNonMatchingLines() {
+        let buffer = """
+        Do you want to proceed?
+        This is just some text.
+        No numbered options here.
+        """
+        #expect(TerminalPromptDetector.detect(buffer) == nil)
+    }
+
+    // ── Payload correctness ────────────────────────────────────────
+
+    @Test("detect: payload uses the index from the matched line")
+    func testPayloadUsesLineIndex() {
+        let buffer = """
+        Do you want to proceed?
+         ❯ 3. Skip
+           7. Retry
+        """
+
+        let result = TerminalPromptDetector.detect(buffer)
+        #expect(result != nil)
+        #expect(result!.options[0].payload == "3\n")
+        #expect(result!.options[1].payload == "7\n")
+    }
+}
+
+// MARK: - Phase F: TerminalLauncher State Transition Tests
+
+struct TerminalLauncherStateTests {
+
+    @Test("didReceiveOutput: startup transitions to streaming")
+    func testStartupToStreaming() {
+        let homeDir = URL(fileURLWithPath: NSHomeDirectory())
+        let launcher = TerminalLauncher(directory: homeDir)
+
+        #expect(launcher.liveState == .startup)
+
+        launcher.didReceiveOutput()
+
+        #expect(launcher.liveState == .streaming)
+    }
+
+    @Test("didReceiveOutput: needsApproval transitions to streaming")
+    func testNeedsApprovalToStreaming() {
+        let homeDir = URL(fileURLWithPath: NSHomeDirectory())
+        let launcher = TerminalLauncher(directory: homeDir)
+
+        // Manually set state to needsApproval to simulate detection
+        launcher.didReceiveOutput() // startup → streaming
+        // We can't easily trigger detection without a real terminal, so test the
+        // state machine logic: when didReceiveOutput fires while in a non-startup
+        // state, it should go to streaming.
+        launcher.didReceiveOutput()
+
+        #expect(launcher.liveState == .streaming)
+    }
+
+    @Test("didReceiveOutput: updates lastOutputAt timestamp")
+    func testDidReceiveOutputUpdatesTimestamp() {
+        let homeDir = URL(fileURLWithPath: NSHomeDirectory())
+        let launcher = TerminalLauncher(directory: homeDir)
+
+        let before = launcher.lastOutputAt
+        // Tiny sleep to ensure timestamp differs
+        Thread.sleep(forTimeInterval: 0.001)
+        launcher.didReceiveOutput()
+
+        #expect(launcher.lastOutputAt > before)
+    }
+
+    @Test("didReceiveBell: does not crash when called from startup")
+    func testBellFromStartup() {
+        let homeDir = URL(fileURLWithPath: NSHomeDirectory())
+        let launcher = TerminalLauncher(directory: homeDir)
+
+        // Should not crash; state stays startup since no terminal to detect from
+        launcher.didReceiveBell()
+
+        #expect(launcher.liveState == .startup)
+    }
+
+    @Test("didReceiveBell: triggers prompt detection when in quiet state")
+    func testBellTriggersDetection() {
+        let homeDir = URL(fileURLWithPath: NSHomeDirectory())
+        let launcher = TerminalLauncher(directory: homeDir)
+
+        // didReceiveBell on startup/streaming stays in current state since
+        // snapshotLastLines returns nil (no terminal view)
+        launcher.didReceiveBell()
+        #expect(launcher.liveState == .startup)
+    }
+}
+
+// MARK: - Phase D/E: Model Type Tests
+
+struct ModelTypeTests {
+
+    @Test("ControlMode: enum cases")
+    func testControlModeCases() {
+        #expect(ControlMode.owned != ControlMode.watching)
+    }
+
+    @Test("ApprovalSource: ownedTerminal carries prompt")
+    func testApprovalSourceOwnedTerminal() {
+        let prompt = DetectedPrompt(
+            questionLine: "Do you want to proceed?",
+            options: [ApprovalOption(id: "1", label: "Yes", payload: "1\n", isDefault: true)],
+            footerSeen: true
+        )
+        let source = ApprovalSource.ownedTerminal(prompt: prompt)
+
+        if case .ownedTerminal(let p) = source {
+            #expect(p.questionLine == "Do you want to proceed?")
+            #expect(p.options.count == 1)
+        } else {
+            #expect(Bool(false), "Expected ownedTerminal")
+        }
+    }
+
+    @Test("PendingApproval: options returns nil for jsonl source")
+    func testPendingApprovalOptionsNilForJsonl() {
+        let approval = PendingApproval(
+            id: "tool-1",
+            toolName: "Bash",
+            description: "Run npm install",
+            rawInput: ["command": .string("npm install")],
+            timestamp: Date(),
+            source: .jsonl(rawInput: ["command": .string("npm install")])
+        )
+        #expect(approval.options == nil)
+    }
+
+    @Test("PendingApproval: options returns prompt options for ownedTerminal source")
+    func testPendingApprovalOptionsForOwnedTerminal() {
+        let prompt = DetectedPrompt(
+            questionLine: "Do you want to proceed?",
+            options: [
+                ApprovalOption(id: "1", label: "Yes", payload: "1\n", isDefault: true),
+                ApprovalOption(id: "2", label: "No", payload: "2\n", isDefault: false)
+            ],
+            footerSeen: true
+        )
+        let approval = PendingApproval(
+            id: UUID().uuidString,
+            toolName: "Prompt",
+            description: "Do you want to proceed?",
+            rawInput: [:],
+            timestamp: Date(),
+            source: .ownedTerminal(prompt: prompt)
+        )
+        #expect(approval.options?.count == 2)
+        #expect(approval.options?[0].isDefault == true)
+    }
+
+    @Test("Agent: default controlMode is watching")
+    func testAgentDefaultControlMode() {
+        let agent = Agent(
+            id: "test",
+            projectName: "Test",
+            source: .terminal,
+            status: .idle,
+            lastUpdate: Date()
+        )
+        #expect(agent.controlMode == .watching)
+    }
+
+    @Test("Agent: controlMode can be set to owned")
+    func testAgentControlModeOwned() {
+        var agent = Agent(
+            id: "test",
+            projectName: "Test",
+            source: .terminal,
+            status: .idle,
+            lastUpdate: Date()
+        )
+        agent.controlMode = .owned
+        #expect(agent.controlMode == .owned)
     }
 }

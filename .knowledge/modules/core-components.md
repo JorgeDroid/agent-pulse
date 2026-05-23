@@ -86,10 +86,10 @@ Represents a terminal emulator session:
 
 ## Terminal Emulation (TerminalLauncher.swift)
 
-Wraps SwiftTerm's LocalProcessTerminalView:
-- `init(directory:)`: Store target work directory
-- `setup(view:)`: Configure terminal and start shell
-- `startProcess()`: Spawn login shell with environment vars
+Wraps SwiftTerm's LocalProcessTerminalView and **owns the NSView for its lifetime** (see [[006-terminallauncher-owns-nsview]]):
+- `init(directory:startupCommand:)`: Store target cwd and optional first command (e.g. `claude --resume <id>`)
+- `makeOrReuseView(processDelegate:)`: First call creates the `LocalProcessTerminalView`, starts the shell, sends the startup command. Subsequent calls refresh the SwiftUI Coordinator delegate and return the **same** NSView — no process restart, no startup-command replay. Called from `NativeTerminalView.makeNSView`.
+- `startProcess()`: Spawn login shell (`-<shellName>` argv0 convention) with environment vars
 - `terminate()`: Send exit command gracefully
 - `isRunning`: @Published boolean
 
@@ -97,6 +97,25 @@ Environment setup:
 - TERM=xterm-256color, COLORTERM=truecolor
 - TERM_PROGRAM=AgentPulse
 - Preserves HOME, USER, SHELL from system
+
+### cwd handling
+The `directory` passed in must be the **real project path** read from the JSONL's `cwd` field, not the `~/.claude/projects/<encoded>` storage dir, or `claude --resume` will fail inside the terminal. Resolution helpers live in `ClaudeLogMonitor`:
+- `readSessionCwd(from jsonlURL:)` — scans the first 64 KB of a JSONL for the first `cwd` on a user/assistant line (leading `permission-mode` / `file-history-snapshot` / `ai-title` lines have no cwd).
+- `resolveAgentCwd(agentId:)` — reverse-lookup of `fileToAgentID` to find an agent's storage dir, then `readSessionCwd` on the most-recent JSONL in it.
+- `computeRecentSessions(...)` — uses `readSessionCwd` to populate `RecentSession.directoryURL`.
+
+See [[005-claude-resume-real-cwd]].
+
+## Approval Flow (OPEN ISSUES — see [[007-approval-flow-incomplete]])
+
+Current state is intentionally documented as **incomplete**:
+
+- `PendingApproval` (in `AgentState.swift`) carries `rawInput` but **no structured `options` field**, so the widget renders only a static Approve / Dismiss pair even when Claude Code presents multiple choices (e.g. `AskUserQuestion.questions[].options[]` is in the JSONL but ignored).
+- `ClaudeLogMonitor.approveAgent(_:)` writes `/tmp/claude-agent-monitor/approve.flag` and clears UI state. **There is no direct PTY/IPC channel to the terminal.**
+- The intended consumer is `Resources/approve_hook.sh` registered as a Claude Code `preToolUse` hook. Without that setup, clicking Approve has zero effect on the running agent. With it, the hook only auto-allows the *next* tool call — it cannot unblock a prompt already waiting on stdin and it doesn't match on `tool_use_id`.
+- The widget itself prints the disclaimer "Approve writes a flag file that Claude Code Hooks can read" (`ApprovalDetailView.swift`).
+
+A real fix needs (a) options extraction into `PendingApproval`, and (b) PTY input via `launcher.terminalView?.send(data:)` — now feasible because of [[006-terminallauncher-owns-nsview]].
 
 ## Access Management (FolderAccessManager.swift)
 

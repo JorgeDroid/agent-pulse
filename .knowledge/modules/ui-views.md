@@ -102,6 +102,11 @@ Full terminal window layout:
 - Coordinator implements TerminalViewDelegate and LocalProcessTerminalViewDelegate
 - Handles resize, clipboard, process termination
 - Black background (Color.black)
+- **Does not create the NSView itself** — calls `launcher.makeOrReuseView(processDelegate:)` so the `TerminalLauncher` owns the view across SwiftUI rebuilds. See [[006-terminallauncher-owns-nsview]] for the lifecycle rationale.
+- Rendered with `.id(activeTerminalTabId)` in `TerminalWindowView` so each tab gets the right NSView reattached on switch.
+
+### Terminal launch cwd resolution
+`openTerminal(for:in:)` and `openTerminalForRecentSession(_:)` both launch in the project's **real cwd** (e.g. `/Users/leo/Documents/cody/agent-monitor`), not the `~/.claude/projects/<encoded>` storage dir. The cwd is read from the JSONL transcript via `readSessionCwd(from:)`. Required so `claude --resume <id>` works in the launched terminal — see [[005-claude-resume-real-cwd]].
 
 ## Floating Overlay (FloatingWindowManager.swift, FloatingAgentView.swift)
 

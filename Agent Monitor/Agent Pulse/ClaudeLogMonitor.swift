@@ -15,6 +15,8 @@ class ClaudeLogMonitor: ObservableObject {
     
     private var notifiedApprovals: Set<String> = []
     private var isInitializing: Bool = false
+    private var cancellables = Set<AnyCancellable>()
+    private var observedAgentTabs: Set<String> = []
     
     func requestNotificationPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
@@ -209,19 +211,67 @@ class ClaudeLogMonitor: ObservableObject {
     // MARK: - Terminal Methods
     
     func openTerminal(for agent: Agent, in directory: URL) {
+        // Prefer the agent's real project cwd (read from its JSONL) so the launched
+        // terminal can `claude --resume`. Fall back to the caller-supplied directory.
+        let resolvedDirectory = resolveAgentCwd(agentId: agent.id) ?? directory
+        let resolvedPath = resolvedDirectory.resolvingSymlinksInPath().path
         DispatchQueue.main.async {
-            // Avoid duplicate tabs for the same agent
-            if !self.terminalTabs.contains(where: { $0.agentId == agent.id }) {
-                let newTab = TerminalTab(agentId: agent.id, agentName: agent.projectName, directory: directory)
-                self.terminalTabs.append(newTab)
-                let launcher = TerminalLauncher(directory: directory)
-                self.terminalLaunchers[newTab.id.uuidString] = launcher
+            // Match by agentId OR by directory — a tab opened previously from the recent
+            // sessions list will have agentId=nil but the same project cwd.
+            if let existing = self.terminalTabs.first(where: {
+                $0.agentId == agent.id ||
+                $0.directory.resolvingSymlinksInPath().path == resolvedPath
+            }) {
+                self.activeTerminalTabId = existing.id.uuidString
+                self.ensureOwnedBridge(for: agent.id, tabId: existing.id.uuidString)
+                return
             }
-            // Set active tab to this agent's tab
-            if let tab = self.terminalTabs.first(where: { $0.agentId == agent.id }) {
-                self.activeTerminalTabId = tab.id.uuidString
-            }
+            let newTab = TerminalTab(agentId: agent.id, agentName: agent.projectName, directory: resolvedDirectory)
+            self.terminalTabs.append(newTab)
+            let launcher = TerminalLauncher(directory: resolvedDirectory)
+            self.terminalLaunchers[newTab.id.uuidString] = launcher
+            self.activeTerminalTabId = newTab.id.uuidString
+
+            self.ensureOwnedBridge(for: agent.id, tabId: newTab.id.uuidString, launcher: launcher)
         }
+    }
+
+    /// Mark an agent as `.owned` and wire liveState observation. Safe to call more
+    /// than once — only creates a new subscription if the launcher isn't yet observed.
+    private func ensureOwnedBridge(for agentId: String, tabId: String, launcher: TerminalLauncher? = nil) {
+        let resolvedLauncher = launcher ?? terminalLaunchers[tabId]
+        guard let launcher = resolvedLauncher else { return }
+
+        if var agent = self.agentMap[agentId] {
+            agent.controlMode = .owned
+            self.agentMap[agentId] = agent
+            self.publishState()
+        }
+
+        observeLiveState(for: agentId, tabId: tabId, launcher: launcher)
+    }
+
+    /// Locate the storage directory tracked for this agent and read the most-recent
+    /// JSONL's `cwd` field to find the real project path. Returns nil if the agent
+    /// isn't mapped, the dir has no JSONL files, or no cwd is recorded yet.
+    private func resolveAgentCwd(agentId: String) -> URL? {
+        guard let storageDirPath = fileToAgentID.first(where: { $0.value == agentId })?.key else { return nil }
+        let storageDir = URL(fileURLWithPath: storageDirPath)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: storageDir,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return nil }
+
+        let mostRecentJsonl = entries
+            .filter { $0.pathExtension == "jsonl" }
+            .compactMap { url -> (URL, Date)? in
+                guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return nil }
+                return (url, date)
+            }
+            .max(by: { $0.1 < $1.1 })?.0
+
+        guard let jsonlURL = mostRecentJsonl else { return nil }
+        return readSessionCwd(from: jsonlURL)
     }
     
     /// Opens a standalone terminal tab not tied to any agent.
@@ -239,6 +289,7 @@ class ClaudeLogMonitor: ObservableObject {
 
     /// Opens a terminal for a recent session.
     func openTerminalForRecentSession(_ session: RecentSession) {
+        let resolvedPath = session.directoryURL.resolvingSymlinksInPath().path
         DispatchQueue.main.async {
             // If this session became active between scans, find its tab
             if let agentId = self.fileToAgentID[session.id],
@@ -246,9 +297,19 @@ class ClaudeLogMonitor: ObservableObject {
                 self.activeTerminalTabId = tab.id.uuidString
                 return
             }
+            // Match by directory — covers re-clicks on the same recent session before the
+            // list refreshes, and the case where the list still shows a session that is
+            // already open as a tab.
+            if let existing = self.terminalTabs.first(where: {
+                $0.directory.resolvingSymlinksInPath().path == resolvedPath
+            }) {
+                self.activeTerminalTabId = existing.id.uuidString
+                return
+            }
+            let resumeCmd = session.sessionId.map { "claude --resume \($0)" } ?? "claude --continue"
             let newTab = TerminalTab(agentId: nil, agentName: session.projectName, directory: session.directoryURL)
             self.terminalTabs.append(newTab)
-            let launcher = TerminalLauncher(directory: session.directoryURL)
+            let launcher = TerminalLauncher(directory: session.directoryURL, startupCommand: resumeCmd)
             self.terminalLaunchers[newTab.id.uuidString] = launcher
             self.activeTerminalTabId = newTab.id.uuidString
         }
@@ -258,6 +319,11 @@ class ClaudeLogMonitor: ObservableObject {
         DispatchQueue.main.async {
             self.terminalLaunchers[tabIdString]?.terminate()
             self.terminalLaunchers.removeValue(forKey: tabIdString)
+            // Remove observed state for this tab so reopening re-wires
+            if let tab = self.terminalTabs.first(where: { $0.id.uuidString == tabIdString }),
+               let agentId = tab.agentId {
+                self.observedAgentTabs.remove("\(agentId):\(tabIdString)")
+            }
             self.terminalTabs.removeAll { $0.id.uuidString == tabIdString }
             if self.activeTerminalTabId == tabIdString {
                 self.activeTerminalTabId = self.terminalTabs.last?.id.uuidString
@@ -268,7 +334,104 @@ class ClaudeLogMonitor: ObservableObject {
     func getLauncher(for tabIdString: String) -> TerminalLauncher? {
         terminalLaunchers[tabIdString]
     }
-    
+
+    /// Observe the launcher's buffer-driven liveState and bridge it into the agent
+    /// model so SwiftUI views show "Needs Approval" with real option labels.
+    /// No-op if this agent+tab pair is already being observed.
+    private func observeLiveState(for agentId: String, tabId: String, launcher: TerminalLauncher) {
+        let key = "\(agentId):\(tabId)"
+        guard !observedAgentTabs.contains(key) else { return }
+        observedAgentTabs.insert(key)
+
+        launcher.$liveState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                guard let self = self, var agent = self.agentMap[agentId],
+                      agent.controlMode == .owned else { return }
+
+                switch state {
+                case .needsApproval(let prompt):
+                    let approval = PendingApproval(
+                        id: UUID().uuidString,
+                        toolName: "Prompt",
+                        description: prompt.questionLine,
+                        rawInput: [:],
+                        timestamp: Date(),
+                        source: .ownedTerminal(prompt: prompt)
+                    )
+                    agent.pendingApprovals = [approval]
+                    agent.status = .needsApproval
+                    self.agentMap[agentId] = agent
+                    self.publishState()
+
+                    if !self.notifiedApprovals.contains(agentId) {
+                        self.notifiedApprovals.insert(agentId)
+                        self.fireApprovalNotification(agent: agent)
+                        self.agentNeedingApproval = agentId
+                    }
+
+                    PulseLogger.info("Buffer detector: needsApproval for \(agent.projectName) (\(prompt.options.count) options)", category: .terminal)
+
+                case .startup, .streaming, .quiet:
+                    // If we had an owned approval, clear it now
+                    let hadOwnedApproval: Bool
+                    if let primary = agent.primaryApproval, case .ownedTerminal = primary.source {
+                        hadOwnedApproval = true
+                    } else {
+                        hadOwnedApproval = false
+                    }
+
+                    let newStatus: AgentStatus = (state == .startup) ? .idle : .active
+                    let needsUpdate = hadOwnedApproval || agent.status != newStatus
+
+                    if needsUpdate {
+                        if hadOwnedApproval {
+                            agent.pendingApprovals.removeAll()
+                            self.notifiedApprovals.remove(agentId)
+                            PulseLogger.info("Buffer detector: cleared approval for \(agent.projectName)", category: .terminal)
+                        }
+                        agent.status = newStatus
+                        self.agentMap[agentId] = agent
+                        self.publishState()
+                        if self.agentNeedingApproval == agentId {
+                            self.agentNeedingApproval = nil
+                        }
+                    }
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    /// Sends an approval option directly into the PTY (e.g. "1\n" to answer
+    /// a Claude Code permission prompt). Clears the agent's pending approval.
+    func sendApprovalOption(_ option: ApprovalOption, for agentId: String) {
+        guard let tab = terminalTabs.first(where: { $0.agentId == agentId }),
+              let launcher = terminalLaunchers[tab.id.uuidString] else {
+            PulseLogger.warning("sendApprovalOption: no launcher for agent \(agentId)", category: .state)
+            PulseMetrics.increment("approvalsFailed")
+            return
+        }
+
+        launcher.send(text: option.payload)
+        PulseMetrics.increment("approvalsSent")
+        PulseLogger.info("Approval sent: option \(option.id) (\(option.label)) for agent \(agentId)", category: .state)
+
+        DispatchQueue.main.async {
+            if var agent = self.agentMap[agentId] {
+                agent.pendingApprovals.removeAll()
+                agent.status = .active
+                self.agentMap[agentId] = agent
+                self.publishState()
+            }
+            if self.agentNeedingApproval == agentId {
+                self.agentNeedingApproval = nil
+            }
+            self.notifiedApprovals.remove(agentId)
+        }
+    }
+
+
+
     private func readNewLines(from fileURL: URL, offset: UInt64, newSize: UInt64) {
         let id = generateAgent(for: fileURL)
 
@@ -329,7 +492,8 @@ class ClaudeLogMonitor: ObservableObject {
                                             includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
                                             options: [.skipsPackageDescendants]) else { return [] }
 
-        var dirActivity: [String: (URL, Date)] = [:]
+        // Per project-storage-dir: (storageDirURL, modDate, sessionId, jsonlURL of most-recent session)
+        var dirActivity: [String: (URL, Date, String, URL)] = [:]
 
         for case let fileURL as URL in enumerator {
             guard fileURL.pathExtension == "jsonl",
@@ -338,13 +502,14 @@ class ClaudeLogMonitor: ObservableObject {
 
             let dirURL = fileURL.deletingLastPathComponent()
             let dirPath = dirURL.path
+            let sessionId = fileURL.deletingPathExtension().lastPathComponent
 
             let modDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
 
             if let existing = dirActivity[dirPath] {
-                if modDate > existing.1 { dirActivity[dirPath] = (dirURL, modDate) }
+                if modDate > existing.1 { dirActivity[dirPath] = (dirURL, modDate, sessionId, fileURL) }
             } else {
-                dirActivity[dirPath] = (dirURL, modDate)
+                dirActivity[dirPath] = (dirURL, modDate, sessionId, fileURL)
             }
         }
 
@@ -354,16 +519,44 @@ class ClaudeLogMonitor: ObservableObject {
         })
 
         let sessions = dirActivity.map { (dirPath, pair) -> RecentSession in
-            let (dirURL, date) = pair
-            let projectName = deriveProjectName(from: dirURL)
+            let (storageDirURL, date, sessionId, jsonlURL) = pair
+            let projectName = deriveProjectName(from: storageDirURL)
             let source = AgentSource.detect(folderPath: dirPath)
-            return RecentSession(id: dirPath, projectName: projectName, directoryURL: dirURL, lastActivity: date, source: source)
+            // claude --resume resolves the project by cwd, so the terminal must launch in
+            // the real project directory — not the ~/.claude/projects/<encoded> storage dir.
+            // The cwd is recorded on user/assistant messages inside the JSONL.
+            let realCwd = readSessionCwd(from: jsonlURL) ?? storageDirURL
+            return RecentSession(id: dirPath, projectName: projectName, directoryURL: realCwd, lastActivity: date, source: source, sessionId: sessionId)
         }
         .filter { !normalizedOpenPaths.contains($0.directoryURL.resolvingSymlinksInPath().path) }
         .sorted { $0.lastActivity > $1.lastActivity }
         .prefix(10)
 
         return Array(sessions)
+    }
+
+    /// Read the real working directory recorded in a Claude Code session JSONL.
+    /// The cwd is set on user/assistant message lines; earlier lines (permission-mode,
+    /// snapshot, ai-title) don't have it. Returns nil if no usable cwd is found or
+    /// the path no longer exists on disk.
+    func readSessionCwd(from jsonlURL: URL) -> URL? {
+        guard let handle = try? FileHandle(forReadingFrom: jsonlURL) else { return nil }
+        defer { try? handle.close() }
+
+        // 64 KB is enough to cover the first dozens of JSONL lines without slurping huge files.
+        guard let data = try? handle.read(upToCount: 64 * 1024),
+              let chunk = String(data: data, encoding: .utf8) else { return nil }
+
+        for line in chunk.split(separator: "\n") {
+            guard let lineData = line.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let cwd = json["cwd"] as? String,
+                  !cwd.isEmpty else { continue }
+            let url = URL(fileURLWithPath: cwd)
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            return url
+        }
+        return nil
     }
     
     private func formatTool(name: String, input: [String: Any]) -> String {
@@ -466,7 +659,8 @@ class ClaudeLogMonitor: ObservableObject {
                             toolName: toolName,
                             description: description,
                             rawInput: codableInput,
-                            timestamp: Date()
+                            timestamp: Date(),
+                            source: .jsonl(rawInput: codableInput)
                         )
                         agent.pendingApprovals.append(approval)
 
@@ -583,6 +777,10 @@ class ClaudeLogMonitor: ObservableObject {
     // MARK: - Timers
     
     private func startPermissionTimer(for agentId: String) {
+        // Buffer-driven detection handles .owned agents; the JSONL timer is only
+        // authoritative for .watching agents where we have no PTY access.
+        guard agentMap[agentId]?.controlMode == .watching else { return }
+
         permissionTimers[agentId]?.invalidate()
         permissionTimers[agentId] = Timer.scheduledTimer(withTimeInterval: permissionDelay, repeats: false) { [weak self] _ in
             guard let self = self, var agent = self.agentMap[agentId] else { return }
@@ -590,7 +788,7 @@ class ClaudeLogMonitor: ObservableObject {
                 agent.status = .needsApproval
                 self.agentMap[agentId] = agent
                 self.publishState()
-                
+
                 // Fire notification if not already notified for this cycle
                 if !self.notifiedApprovals.contains(agentId) {
                     self.notifiedApprovals.insert(agentId)
@@ -637,6 +835,20 @@ class ClaudeLogMonitor: ObservableObject {
     // MARK: - Remote Approval
     
     func approveAgent(_ agentId: String) {
+        // For .owned agents with a detected prompt, dispatch the default option
+        // directly through the PTY. Otherwise fall back to the legacy flag file.
+        if let agent = agentMap[agentId],
+           agent.controlMode == .owned,
+           let approval = agent.primaryApproval,
+           let options = approval.options {
+            let selected = options.first(where: { $0.isDefault }) ?? options.first!
+            sendApprovalOption(selected, for: agentId)
+            return
+        }
+
+        // Legacy flag-file path: kept until decisions/008 lands the PTY-driven
+        // dispatch. See decisions/007 for the constraints — this only helps users
+        // who installed approve_hook.sh as a Claude Code preToolUse hook.
         let flagDir = "/tmp/claude-agent-monitor"
         let flagFile = "\(flagDir)/approve.flag"
 
