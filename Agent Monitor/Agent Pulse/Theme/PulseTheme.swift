@@ -4,8 +4,12 @@ import SwiftUI
 
 /// All state accents share L≈0.78 / C≈0.14-0.16 so they read as peers, not
 /// warring intensities. See decisions/010-ui-redesign-glass-tokens.
+///
+/// State accents are kept dark-mode-tuned in both schemes — they're saturated
+/// signals that should pop on either background. Text + glass + hairlines flip
+/// for light mode, since legibility there depends on inverted contrast.
 enum PulseColor {
-    // State accents (OKLCH siblings)
+    // State accents — same in both modes (saturated signals pop on either bg)
     static let idle      = Color.oklch(0.62, 0.018, 260)
     static let quiet     = Color.oklch(0.74, 0.05,  220)
     static let streaming = Color.oklch(0.80, 0.16,  165)
@@ -16,23 +20,32 @@ enum PulseColor {
     static let streamingSoft = Color.oklch(0.80, 0.16,  165, alpha: 0.22)
     static let approvalSoft  = Color.oklch(0.82, 0.16,  75,  alpha: 0.24)
 
-    // Text tiers
-    static let text  = Color.oklch(0.96, 0.005, 80)
-    static let text2 = Color.oklch(0.78, 0.01,  260)
-    static let text3 = Color.oklch(0.58, 0.012, 260)
-    static let text4 = Color.oklch(0.42, 0.012, 260)
+    // Text tiers — adaptive
+    static let text  = Color.adaptive(light: .oklch(0.20, 0.005, 80),  dark: .oklch(0.96, 0.005, 80))
+    static let text2 = Color.adaptive(light: .oklch(0.40, 0.01,  260), dark: .oklch(0.78, 0.01,  260))
+    static let text3 = Color.adaptive(light: .oklch(0.55, 0.012, 260), dark: .oklch(0.58, 0.012, 260))
+    static let text4 = Color.adaptive(light: .oklch(0.68, 0.012, 260), dark: .oklch(0.42, 0.012, 260))
 
-    // Glass layers
-    static let glass1  = Color.oklch(0.22, 0.008, 260, alpha: 0.55)
-    static let glass2  = Color.oklch(0.26, 0.008, 260, alpha: 0.42)
-    static let glass3  = Color.oklch(0.32, 0.01,  260, alpha: 0.30)
-    static let glassHi = Color.oklch(0.96, 0.005, 80,  alpha: 0.06)
+    // Glass layers — adaptive (light frosted in light mode, dark in dark mode)
+    static let glass1  = Color.adaptive(
+        light: .oklch(0.95, 0.005, 80,  alpha: 0.65),
+        dark:  .oklch(0.22, 0.008, 260, alpha: 0.55)
+    )
+    static let glass2  = Color.adaptive(
+        light: .oklch(0.92, 0.005, 80,  alpha: 0.55),
+        dark:  .oklch(0.26, 0.008, 260, alpha: 0.42)
+    )
+    static let glass3  = Color.adaptive(
+        light: .oklch(0.88, 0.008, 260, alpha: 0.40),
+        dark:  .oklch(0.32, 0.01,  260, alpha: 0.30)
+    )
+    static let glassHi = Color.oklch(0.96, 0.005, 80,  alpha: 0.06)   // highlight reads in both
     static let glassLo = Color.oklch(0.08, 0.02,  260, alpha: 0.55)
 
-    // Hairlines / dividers
-    static let hairline   = Color.white.opacity(0.08)
-    static let hairlineHi = Color.white.opacity(0.14)
-    static let divider    = Color.white.opacity(0.05)
+    // Hairlines / dividers — adaptive (subtle dark lines on light bg, light on dark)
+    static let hairline   = Color.adaptive(light: .black.opacity(0.10), dark: .white.opacity(0.08))
+    static let hairlineHi = Color.adaptive(light: .black.opacity(0.16), dark: .white.opacity(0.14))
+    static let divider    = Color.adaptive(light: .black.opacity(0.06), dark: .white.opacity(0.05))
 }
 
 // MARK: - PulseSpacing

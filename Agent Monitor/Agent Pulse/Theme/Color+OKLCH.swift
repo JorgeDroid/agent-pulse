@@ -1,6 +1,18 @@
 import SwiftUI
+import AppKit
 
 extension Color {
+    /// Wraps two colors into a single dynamic Color that follows the system
+    /// appearance — used for tokens that flip between light/dark themes.
+    /// Resolved through NSColor's dynamic provider so SwiftUI re-evaluates
+    /// per render with the current effective appearance.
+    static func adaptive(light: Color, dark: Color) -> Color {
+        Color(NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastVibrantDark]) != nil
+            return NSColor(isDark ? dark : light)
+        })
+    }
+
     /// OKLCH → sRGB per CSS Color Module Level 4. L: 0..1, C: 0..~0.4, H: 0..360°.
     /// Out-of-gamut values are clamped — adequate for the design palette which
     /// stays inside displayable sRGB.

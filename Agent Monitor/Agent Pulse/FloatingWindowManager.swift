@@ -394,6 +394,9 @@ struct CompactApprovalCard: View {
         }
         .buttonStyle(.pulse(option.isDefault ? .primary : .secondary))
         .focused($focusedOptionId, equals: option.id)
+        .accessibilityLabel("Option \(option.id): \(option.label)\(option.isDefault ? ". Default selection." : "")")
+        .accessibilityHint("Press Enter to send this choice to the terminal")
+        .accessibilityAddTraits(.isButton)
     }
 
     // MARK: - Keyboard handlers
