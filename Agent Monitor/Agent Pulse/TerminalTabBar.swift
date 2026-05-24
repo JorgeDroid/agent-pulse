@@ -11,7 +11,6 @@ struct TerminalTabBar: View {
         if let agentId = tab.agentId {
             return agents.first(where: { $0.id == agentId })
         }
-        // For standalone tabs: mirror the only active agent when unambiguous
         let activeAgents = agents.filter { $0.status != .idle }
         return activeAgents.count == 1 ? activeAgents.first : nil
     }
@@ -19,7 +18,7 @@ struct TerminalTabBar: View {
     var body: some View {
         HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: PulseSpacing.s2) {
                     ForEach(tabs) { tab in
                         TerminalTabButton(
                             tab: tab,
@@ -30,27 +29,27 @@ struct TerminalTabBar: View {
                         )
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, PulseSpacing.s3)
             }
 
             Divider()
                 .frame(height: 20)
-                .padding(.horizontal, 4)
+                .background(PulseColor.divider)
+                .padding(.horizontal, PulseSpacing.s1)
 
-            // New terminal "+" button
             Button(action: onNewTab) {
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(PulseColor.text3)
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("New Terminal (⌘T)")
-            .padding(.trailing, 8)
+            .padding(.trailing, PulseSpacing.s2)
         }
         .frame(height: 38)
-        .background(.ultraThinMaterial)
+        .background(PulseColor.glass1)
     }
 }
 
@@ -61,53 +60,74 @@ struct TerminalTabButton: View {
     let onTap: () -> Void
     let onClose: () -> Void
 
-    var displayName: String {
+    @State private var isHovered = false
+
+    private var displayName: String {
         agent?.projectName ?? tab.agentName
     }
 
-    var dotColor: Color? {
+    private var dotColor: Color? {
         guard let agent else { return nil }
         switch agent.status {
-        case .active: return .green
-        case .idle: return Color.blue.opacity(0.6)
-        case .needsApproval: return .red
+        case .active:        return PulseColor.streaming
+        case .idle:          return PulseColor.idle
+        case .needsApproval: return PulseColor.approval
         }
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: PulseSpacing.s2) {
             if let color = dotColor {
                 Circle()
                     .fill(color)
                     .frame(width: 7, height: 7)
+                    .breathing(agent?.status != .idle)
             } else if tab.agentId != nil {
                 Image(systemName: "cpu")
                     .font(.system(size: 9))
-                    .foregroundColor(isActive ? .blue : .secondary)
+                    .foregroundStyle(isActive ? PulseColor.streaming : PulseColor.text3)
             } else {
                 Image(systemName: "terminal")
                     .font(.system(size: 9))
-                    .foregroundColor(isActive ? .green : .secondary)
+                    .foregroundStyle(isActive ? PulseColor.streaming : PulseColor.text3)
             }
 
             Text(displayName)
-                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                .font(PulseFont.meta)
+                .fontWeight(isActive ? .semibold : .regular)
+                .foregroundStyle(isActive ? PulseColor.text : PulseColor.text2)
 
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(PulseColor.text3)
             }
             .buttonStyle(.plain)
-            .opacity(isActive ? 1 : 0.5)
+            .opacity(isActive || isHovered ? 1 : 0.4)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(isActive ? Color.blue.opacity(0.15) : Color.white.opacity(0.05))
-        .cornerRadius(6)
-        .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(isActive ? Color.blue.opacity(0.3) : Color.clear, lineWidth: 1)
+        .padding(.horizontal, PulseSpacing.s3)
+        .padding(.vertical, PulseSpacing.s2)
+        .background(
+            RoundedRectangle(cornerRadius: PulseRadius.sm, style: .continuous)
+                .fill(background)
         )
+        .overlay(alignment: .bottom) {
+            if isActive {
+                Rectangle()
+                    .fill(PulseColor.streaming)
+                    .frame(height: 2)
+                    .padding(.horizontal, PulseSpacing.s2)
+            }
+        }
         .onTapGesture(perform: onTap)
+        .onHover { isHovered = $0 }
+        .animation(PulseMotion.easeFast, value: isHovered)
+        .animation(PulseMotion.ease, value: isActive)
+    }
+
+    private var background: Color {
+        if isActive { return PulseColor.glass3 }
+        if isHovered { return PulseColor.glass3.opacity(0.5) }
+        return .clear
     }
 }

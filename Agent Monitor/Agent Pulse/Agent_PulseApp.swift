@@ -113,14 +113,14 @@ struct MenuBarMenuView: View {
             // Summary
             if logMonitor.agents.isEmpty {
                 Text("No active agents")
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(PulseColor.text3)
             } else {
                 if activeCount > 0 {
                     Label("\(activeCount) agent\(activeCount == 1 ? "" : "s") running", systemImage: "waveform.path.ecg")
                 }
                 if approvalCount > 0 {
                     Label("\(approvalCount) need\(approvalCount == 1 ? "s" : "") approval", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
+                        .foregroundStyle(PulseColor.approval)
                 }
             }
 

@@ -5,71 +5,69 @@ struct OnboardingView: View {
     @EnvironmentObject var accessManager: FolderAccessManager
 
     var body: some View {
-        VStack(spacing: 14) {
-            // Icon + title
-            VStack(spacing: 6) {
+        VStack(spacing: PulseSpacing.s4) {
+            VStack(spacing: PulseSpacing.s2) {
                 Image(systemName: "waveform.path.ecg")
                     .font(.system(size: 30, weight: .light))
-                    .foregroundColor(.blue)
+                    .foregroundStyle(PulseColor.streaming)
+                    .breathing()
 
                 Text("Agent Pulse")
-                    .font(.system(size: 14, weight: .bold))
+                    .font(PulseFont.h1)
+                    .foregroundStyle(PulseColor.text)
 
                 Text("Monitor your Claude Code agents in real time.")
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
+                    .font(PulseFont.small)
+                    .foregroundStyle(PulseColor.text3)
                     .multilineTextAlignment(.center)
             }
 
-            Divider()
+            Divider().background(PulseColor.divider)
 
-            // Feature list
-            VStack(alignment: .leading, spacing: 8) {
-                OnboardingFeatureRow(icon: "eye", label: "Live agent activity")
-                OnboardingFeatureRow(icon: "bell.badge", label: "Approval alerts")
+            VStack(alignment: .leading, spacing: PulseSpacing.s2) {
+                OnboardingFeatureRow(icon: "eye",         label: "Live agent activity")
+                OnboardingFeatureRow(icon: "bell.badge",  label: "Approval alerts")
                 OnboardingFeatureRow(icon: "lock.shield", label: "All data stays local")
             }
 
-            Divider()
+            Divider().background(PulseColor.divider)
 
-            // Access request
-            VStack(spacing: 8) {
-                VStack(spacing: 3) {
+            VStack(spacing: PulseSpacing.s2) {
+                VStack(spacing: PulseSpacing.s1) {
                     Text("Folder to monitor")
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
+                        .font(PulseFont.small)
+                        .foregroundStyle(PulseColor.text3)
                     Text("~/.claude")
-                        .font(.system(size: 12, design: .monospaced))
-                        .padding(.horizontal, 8)
+                        .font(PulseFont.code)
+                        .foregroundStyle(PulseColor.text)
+                        .padding(.horizontal, PulseSpacing.s2)
                         .padding(.vertical, 3)
-                        .background(Color(NSColor.controlBackgroundColor).opacity(0.7))
-                        .cornerRadius(4)
+                        .background(PulseColor.glass2)
+                        .cornerRadius(PulseRadius.sm)
                 }
 
                 if accessManager.claudeFolderMissing {
-                    Label("~/.claude not found. Install Claude Code first.", systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(.orange)
+                    Label("~/.claude not found. Install Claude Code first.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(PulseFont.small)
+                        .foregroundStyle(PulseColor.approval)
                         .multilineTextAlignment(.center)
                 }
 
                 Button(action: { accessManager.grantAccess() }) {
                     Label("Grant Access", systemImage: "checkmark.shield.fill")
-                        .font(.system(size: 12, weight: .semibold))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pulse(.primary))
                 .disabled(accessManager.claudeFolderMissing)
 
                 Button("Choose a different folder…") {
                     accessManager.promptForAccess()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10))
-                .foregroundColor(.secondary)
+                .buttonStyle(.pulse(.ghost))
             }
         }
-        .padding(16)
+        .padding(PulseSpacing.s4)
         .frame(maxWidth: .infinity)
     }
 }
@@ -79,14 +77,14 @@ private struct OnboardingFeatureRow: View {
     let label: String
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: PulseSpacing.s2) {
             Image(systemName: icon)
                 .font(.system(size: 11))
-                .foregroundColor(.blue)
+                .foregroundStyle(PulseColor.streaming)
                 .frame(width: 16)
             Text(label)
-                .font(.system(size: 11))
-                .foregroundColor(.primary)
+                .font(PulseFont.body)
+                .foregroundStyle(PulseColor.text)
         }
     }
 }
