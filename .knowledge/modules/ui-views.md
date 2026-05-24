@@ -1,10 +1,12 @@
 ---
 module: ui-views
-updated: 2026-05-22
-files: ["Agent Monitor/Agent Pulse/**View.swift", "Agent Monitor/Agent Pulse/ContentView.swift"]
+updated: 2026-05-23
+files: ["Agent Monitor/Agent Pulse/**View.swift","Agent Monitor/Agent Pulse/ContentView.swift","Agent Monitor/Agent Pulse/Theme/**"]
 ---
 
 # UI Views & Components
+
+> **Note (2026-05-23)**: A holistic redesign is in progress per [[010-ui-redesign-glass-tokens]] and `PLAN.md`. The sections below document **current** state. The "Planned Redesign Target" section at the end documents the target each view should converge on.
 
 ## Main Application (Agent_PulseApp.swift)
 
@@ -25,9 +27,9 @@ Entry point defining two Scenes:
 
 ### Menu Bar Extra
 - **Icon**: Dynamic based on agent status
-  - Red (exclamation.circle.fill): Needs approval
-  - Green (waveform.path.ecg): Active agents
-  - Blue (waveform.path): Idle/no agents
+  - Red (exclamation.circle.fill): Needs approval *(target: amber, per ADR 010)*
+  - Green (waveform.path.ecg): Active agents *(target: mint streaming)*
+  - Blue (waveform.path): Idle/no agents *(target: idle slate)*
 - **Content**: MenuBarMenuView
 
 ## Main Content (ContentView.swift)
@@ -60,7 +62,7 @@ Central UI combining agent list + terminal:
   - Orange exclamation if needs approval
 - Tap opens terminal + shows detail view if approval needed
 
-### Status Dot Animation
+### Status Dot Animation *(current — superseded by ADR 010)*
 - **.active**: Green, 1.0s pulse
 - **.idle**: Blue faded, no pulse
 - **.needsApproval**: Red, 0.6s urgent pulse
@@ -98,7 +100,7 @@ Full terminal window layout:
 - Inactive: faded
 
 ### Native Terminal (NativeTerminalView)
-- NSViewRepresentable wrapping SwiftTerm's LocalProcessTerminalView
+- NSViewRepresentable wrapping SwiftTerm's LocalProcessTerminalView (now `PulseProcessTerminalView` subclass — see [[009-pulse-process-terminal-view]])
 - Coordinator implements TerminalViewDelegate and LocalProcessTerminalViewDelegate
 - Handles resize, clipboard, process termination
 - Black background (Color.black)
@@ -127,7 +129,7 @@ Always-on-top compact HUD (280pt wide):
 - Agent name + red dot
 - Tool badge (Bash, Edit, etc.) + one-liner description
 - Code preview (if Bash) or file pill (if Edit/Write/Read)
-- Approve + Dismiss buttons
+- Approve + Dismiss buttons OR dynamic numbered-option buttons (post commit `6b37104`)
 
 **Normal**: Scrollable agent list
 - AgentOverlayRow per agent
@@ -135,7 +137,7 @@ Always-on-top compact HUD (280pt wide):
 
 **Test Mode**: Blue "TEST MODE" indicator
 
-### Visual
+### Visual *(current — superseded by ADR 010 glass system)*
 - Vibrancy effect (underWindowBackground material)
 - Rounded corners (12pt)
 - Shadow (12pt blur)
@@ -175,7 +177,8 @@ Full-screen modal sheet showing:
 - Monospaced font, truncate middle
 
 ### Buttons
-- Approve (green, checkmark icon)
+- Approve (green, checkmark icon) — when fallback JSONL approval
+- **Dynamic numbered-option buttons** (post commit `6b37104`) — when `ApprovalSource == .ownedTerminal`
 - Dismiss (secondary)
 
 ### Footer
@@ -234,3 +237,49 @@ Dropdown from menu bar icon:
 - Orange if approvals needed
 - Blue if agents active
 - Secondary text if empty
+
+---
+
+# Planned Redesign Target (per [[010-ui-redesign-glass-tokens]])
+
+The redesign is layout-stable: every surface above keeps its structure, layout, and behavior. What changes is the visual language. The target end-state per surface:
+
+## Theme/ (NEW directory — Phase 1)
+
+- `PulseTheme.swift` — `PulseColor`, `PulseSpacing`, `PulseRadius`, `PulseFont`, `PulseMotion` enums
+- `Color+OKLCH.swift` — OKLCH conversion helpers
+- `GlassPanel.swift` — `.glassPanel(level:)` ViewModifier (level 1/2/3)
+- `BreathingPulse.swift` — `.breathing()` ViewModifier (2.6s)
+- `PulseRing.swift` — expanding-halo overlay used by `needsApproval` dot
+- `PulseButton.swift` — primary / secondary / ghost button styles
+
+## StatusDotView (refactored — Phase 2)
+- Color mapping: `.idle → PulseColor.idle`, `.active → .streaming`, `.needsApproval → .approval`
+- Pulse: `.idle` no pulse, `.active` `.breathing()`, `.needsApproval` `.breathing() + PulseRing`
+- Sizes still from `Constants.UI`
+
+## FloatingWindowManager / FloatingAgentView (Phase 3)
+- Background: `.glassPanel(level: .primary)` (replaces `underWindowBackground` material)
+- Border color: amber half-opacity when an approval is selected (replaces red)
+- Inner panels (header, approval card, agent rows): `.glassPanel(level: .nested)` or `.glassPanel(level: .hoverWash)` on hover
+- 8+ agent layout: switch from single-column list to 2-column auto-fit
+- Idle state of widget itself: subtle `.breathing()` on accent border
+
+## Approval Card (CompactApprovalCard + ApprovalDetailView) (Phase 4)
+- Container: nested glass
+- Question line: `PulseFont.h1`
+- Option buttons: `PulseButton(.primary)` for default option (marked `❯`), `PulseButton(.secondary)` for others
+- Multi-line option descriptions: render in `PulseFont.small`, secondary text color
+- Keyboard nav: ↑/↓ to focus, Enter to send, Esc to dismiss
+- Container border tint: amber
+
+## ContentView main window (Phase 5)
+- 3-column NSSplitView layout: sessions sidebar / terminal / activity timeline
+- Sidebar: glass-1 background, grouped by project
+- Tab bar: paths in `PulseFont.meta` (mono), active tab uses streaming-mint underline
+- Empty / no-permission / setup states share the OnboardingView visual treatment
+
+## Light mode + a11y (Phase 6)
+- Light mode: invert glass-1/2/3 to light bases, keep OKLCH accents at L=0.45 instead of 0.78 (perceptually equivalent dark-on-light)
+- Respect `accessibilityReduceMotion`: disable `.breathing()` and PulseRing, keep only the color change
+- Respect `accessibilityReduceTransparency`: replace glass panels with solid `PulseColor.surface`

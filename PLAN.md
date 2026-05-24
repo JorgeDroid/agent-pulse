@@ -1,266 +1,312 @@
-# Agent Pulse: Buffer-Driven Status Detector + Real Approval Flow
+# Agent Pulse — Holistic UI Redesign
 
-Implements the fix for both bugs in [[007-approval-flow-incomplete]] using a redesigned source of truth, after the probe in the previous version of this file proved JSONL was the wrong layer.
+Implements the design system in [[010-ui-redesign-glass-tokens]] across all surfaces. Source artifact: `agent-pulse-design.html` (Claude design bundle).
 
----
+**Direction**: Glassy macOS Tahoe, dark-first. OKLCH sibling state accents. Breathing pulse as connective visual language. Amber for approval, red only for errors.
 
-## ⏸ Status (resumed 2026-05-23)
-
-**Phase G — Critical SwiftTerm wiring fix in progress.** Manual verification revealed buffer-driven detection chain was silently broken at the source.
-
-### Phase G — Root cause of widget-stays-blue bug
-
-`LocalProcessTerminalView` consumes the entire `terminalDelegate` slot (`MacLocalTerminalView.swift:85`: `terminalDelegate = self`) and only forwards a subset to `processDelegate` (`sizeChanged`, `setTerminalTitle`, `hostCurrentDirectoryUpdate`, `processTerminated`). The protocol methods we need — `rangeChanged`, `scrolled`, `bell` — are either overridden as empty stubs (rangeChanged, scrolled) or fall through to `NSSound.beep()` (bell default extension). They **never** reach `processDelegate` and thus **never** reach our Coordinator. Additionally, `notifyUpdateChanges` defaults to `false`, so `rangeChanged` would not fire even if the delegate path were correct.
-
-**Fix**: Introduce `PulseProcessTerminalView: LocalProcessTerminalView` that:
-1. Overrides `rangeChanged`, `scrolled`, `bell` to forward to closure handlers owned by `TerminalLauncher`.
-2. Sets `notifyUpdateChanges = true` on construction so `rangeChanged` actually fires.
-3. Continues to call super for `bell` so the system beep is preserved.
-
-`TerminalLauncher.makeOrReuseView` instantiates this subclass and wires `output/bell` handlers directly to its own `didReceiveOutput()` / `didReceiveBell()` methods — bypassing the broken Coordinator path entirely. The Coordinator wiring for these methods stays in place as a no-op fallback (harmless) for any future SwiftTerm update that flips the delegate semantics.
-
-**Secondary fix (autoWireTerminalBridges)**: matched `storageDir == tabPath`, but storage dir is `~/.claude/projects/-Users-…` while tab path is the real project cwd. Now uses `resolveAgentCwd(agentId:)`.
-
-**Tests**: `TerminalPromptDetectorTests` covers literal Claude Code prompt fixtures (numbered options with `❯`, `Esc to cancel` footer, multi-line spacing, no-match cases).
-
-### Earlier phase status
-
-| Phase | Status | Notes |
-|---|---|---|
-| A — Revert probe | ✅ **Done** | |
-| Knowledge update | ✅ **Done** | |
-| B — SwiftTerm callbacks | ✅ **Done** | `LiveTerminalState`, `didReceiveOutput/Bell`, `runPromptDetection`, coordinator wiring. |
-| C — `TerminalPromptDetector` | ✅ **Done** | `TerminalPromptDetector.swift` with `ApprovalOption`, `DetectedPrompt`, regex parser. |
-| D — `ApprovalOption` + dispatch | ✅ **Done** | `ControlMode`/`ApprovalSource`, `observeLiveState` bridge, `sendApprovalOption`, timer gate, `approveAgent` compat. |
-| E — UI (dynamic option buttons) | ✅ **Done** | Option buttons in `ApprovalDetailView` + `CompactApprovalCard`. "Watching" subscript on agent rows. |
-| F — Tests + manual verification | ⏸ **Manual only** | Unit tests written and compile. Three bugs found & fixed during manual test: (1) `observeLiveState` never set `agent.status` for streaming/idle — only cleared approvals. Now updates status to `.active`/`.idle` for all `.owned` agent state changes. (2) Early return in `openTerminal` (existing tab found) skipped `controlMode` and bridge wiring — extracted into `ensureOwnedBridge` called from both paths. (3) `openTerminalForRecentSession` never wired the bridge — gap partially closed: reopening from agent list now re-bridges via directory match. Manual verification steps below remain. |
-
-**Manual verification (required before shipping):**
-1. Open a tab in Pulse, run `claude` inside.
-2. Ask Claude to do a non-pre-approved Bash. Watch widget transition Streaming → Quiet → NeedsApproval, showing labels "Yes" / option 2 / "No".
-3. Click an option button. Verify Claude Code accepts and the prompt clears.
-4. Run a long-running command (e.g. `sleep 5`). Verify widget stays Streaming throughout.
-5. Press Esc on a prompt yourself. Verify widget returns to Streaming without false approval.
-
-**Build:** green at 23:45 after Phase E+F landed.
+**Layout-stable**: every existing surface keeps its structure and behavior. Only the visual layer changes.
 
 ---
 
-## What the probe taught us
-- **`tool_use` IS written to JSONL before user approval** (verified by reading the live JSONL while a prompt was pending — lines were there with a multi-second gap to their `tool_result`).
-- **JSONL-driven status is still unreliable** for live state: lag, missed events when Pulse restarts, and ambiguous "active for >5s" heuristics. Test runs showed the widget either staying Idle or going Active and never advancing to Needs Approval, depending on subtle timing.
-- **SwiftTerm already exposes everything we need** for terminals Pulse owns: `rangeChanged` (activity heartbeat), `handleBell` (attention signal), `terminal.getText` (buffer snapshot), `terminalView.send(data:)` (PTY input).
-- **The Claude Code permission prompt has a fixed shape** we can pattern-match: `Do you want to proceed?` header, lines like `❯ 1. Yes` / `  2. <label>` / `  3. <label>`, then `Esc to cancel · Tab to amend · ctrl+e to explain` footer.
+## Status (2026-05-23)
 
-## Source-of-truth split
+Approval flow end-to-end is **shipped** (commit `6b37104`). The previous PLAN.md tracked that work; it's now complete. This document is the active plan.
 
-| Source | Used for | Rationale |
-|---|---|---|
-| **Terminal buffer + PTY callbacks** | Live status (Streaming / Quiet / NeedsApproval) and option extraction for **owned** terminals | Real-time, race-free, exposes the labels the user actually sees |
-| **JSONL transcript** | Project existence, recent sessions, "Watching" agents (CC running outside Pulse), historical tool stats | Only on-disk source we have for sessions we don't own |
+| Phase | Status | Task # | Output |
+|---|---|---|---|
+| 1 — Foundations (tokens + primitives) | ⏳ Pending | #13 | `Theme/` directory, zero visible changes |
+| 2 — Refactor shared components | ⏳ Pending | #14 | StatusDotView/ToolIconView/CommandPreviewView on tokens, PulseButton |
+| 3 — Floating widget | ⏳ Pending | #15 | Glass panel, amber border, breathing dots |
+| 4 — Approval card | ⏳ Pending | #16 | Nested glass, dynamic option buttons, keyboard nav |
+| 5 — Main app window | ⏳ Pending | #17 | 3-column layout, mono tab bar, empty states |
+| 6 — Polish (light mode, motion, a11y) | ⏳ Pending | #18 | Light mode adaptation, reduceMotion/reduceTransparency |
 
-A new `Agent.controlMode: .owned | .watching` flag drives which source feeds the status field.
+Phases 3, 4, 5 are independent and can land in any order (or in parallel) once Phase 2 is done. Phase 6 closes the work.
+
+---
 
 ## Observability (CLAUDE.md Gate 3)
-- `category: .terminal` — every state transition, buffer snapshot, bell, detector match/miss
-- `category: .state` — approval dispatch (sendApprovalOption), PTY write success/failure
-- `PulseMetrics`: `terminalActivityEvents`, `bellEvents`, `promptDetections`, `approvalsSent`, `approvalsFailed`
 
-## Phase A — Revert probe instrumentation
-Remove from `ClaudeLogMonitor`:
-- `probeDumpTerminalForAgent(_:)` and its caller in `startPermissionTimer`
-- The `"1\n"` PTY send and pre-approve buffer dump inside `approveAgent`
+Pure-visual changes — observability is light but explicit:
 
-Remove from `TerminalLauncher`:
-- `probeDumpBuffer(lines:)`
+- **Logging**:
+  - `PulseLogger.debug("theme.applied", category: .ui)` once per refactored view on first paint (Phase 2 only — strip after sign-off).
+  - `PulseLogger.warning("theme.fallback", category: .ui)` if `accessibilityReduceTransparency` forces solid-fill fallback.
+- **Metrics**:
+  - `PulseMetrics.increment("ui.glassPanelRender")` — sanity-check the new components mount where expected.
+  - `PulseMetrics.increment("ui.breathingPulseStart")` — confirms `.breathing()` modifier is applied.
+  - `PulseMetrics.increment("ui.approvalCardKbdNav")` — count keyboard-nav uses (Phase 4 acceptance signal).
+- **Tracing**: state machine (`liveState`, `agent.status`) is unchanged. Existing traces continue to fire; they just project to new tokens.
 
-Keep:
-- `TerminalLauncher.send(text:)` — promoted from probe to real API
-- `readSessionCwd` / `resolveAgentCwd` (unrelated, from earlier fix)
+---
 
-## Phase B — Wire SwiftTerm callbacks on the launcher
+## Phase 1 — Foundations (tokens + primitives)
 
-### New on `TerminalLauncher`
-```swift
-enum LiveTerminalState: Equatable {
-    case startup
-    case streaming
-    case quiet
-    case needsApproval(prompt: DetectedPrompt)
-}
+**Goal**: All design tokens available as Swift APIs. Reusable view modifiers for glass + breathing + ring. Zero visible UI changes.
 
-@Published private(set) var liveState: LiveTerminalState = .startup
-private(set) var lastOutputAt: Date = .distantPast
-private var quietTimer: Timer?
-private let quietThreshold: TimeInterval = 0.5  // tunable
+### Files to create
+
+```
+Agent Monitor/Agent Pulse/Theme/
+├── PulseTheme.swift          # enums: PulseColor, PulseSpacing, PulseRadius, PulseFont, PulseMotion
+├── Color+OKLCH.swift          # OKLCH → sRGB conversion
+├── GlassPanel.swift           # ViewModifier — .glassPanel(level: .primary | .nested | .hoverWash)
+├── BreathingPulse.swift       # ViewModifier — .breathing() (2.6s, 0.55→1.0, 0.96→1.04)
+├── PulseRing.swift            # Overlay view — expanding halo for needsApproval
+└── PulseButton.swift          # ButtonStyle — .primary | .secondary | .ghost
 ```
 
-### Activity API (called from Coordinator)
-```swift
-func didReceiveOutput()  // rangeChanged / requestRedraw / scrolled
-func didReceiveBell()    // handleBell
+### Tasks
+
+1. **Register fonts**
+   - Extract Inter (woff2) + JetBrains Mono (woff2) from the design bundle's font UUIDs.
+   - Convert to `.ttf` or `.otf` (woff2 is not supported by macOS font registration).
+   - Add to `Agent Monitor/Resources/Fonts/`.
+   - Register in `Info.plist` under `ATSApplicationFontsPath` (point to `Fonts/` subdirectory) — preferred over per-file `UIAppFonts` for macOS.
+2. **Implement `Color+OKLCH.swift`**
+   - Static function `Color.oklch(l: Double, c: Double, h: Double, alpha: Double = 1.0) -> Color`
+   - Reference: CSS Color Module Level 4 OKLCH → linear sRGB algorithm (oklab intermediate). Verify output by spot-checking against `oklch(0.62 0.018 260)` in Safari devtools.
+3. **Implement `PulseTheme.swift`**
+   - `enum PulseColor`: `.idle .quiet .streaming .approval .error` + `.text .text2 .text3 .text4 .hairline .divider` — each returns a `Color` from the OKLCH helper.
+   - `enum PulseSpacing { case s1 (4) ... s7 (48) }`
+   - `enum PulseRadius { case sm (6), md (10), lg (14), xl (20), window (12), pill (999) }`
+   - `enum PulseFont`: `.display .h1 .h2 .body .small .meta .code` — each returns a `Font` with the right family + size + weight + leading.
+   - `enum PulseMotion`: `.dur(fast/default/slow)`, `.ease(default/snap)` returning `Animation`.
+4. **Implement `GlassPanel.swift`**
+   - `extension View { func glassPanel(level: GlassLevel = .primary) -> some View }`
+   - `enum GlassLevel { case primary, nested, hoverWash }`
+   - Implementation: `.background(.ultraThinMaterial)` + `.overlay(RoundedRectangle.stroke(PulseColor.hairline, lineWidth: 0.5))` + layered shadow matching `--ap-shadow-panel`.
+   - Fallback: if `accessibilityReduceTransparency` → solid `Color(.windowBackgroundColor)` opaque.
+5. **Implement `BreathingPulse.swift`**
+   - `extension View { func breathing(active: Bool = true) -> some View }`
+   - `.scaleEffect` + `.opacity` animated `.easeInOut(duration: 2.6).repeatForever(autoreverses: true)`.
+   - When `accessibilityReduceMotion` is on, no-op.
+6. **Implement `PulseRing.swift`**
+   - Expanding ring overlay (0.6→2.4 scale, 0.55→0 opacity, 2.6s).
+   - For use under a status dot when `needsApproval`.
+7. **Implement `PulseButton.swift`**
+   - SwiftUI `ButtonStyle` with three variants.
+   - `.primary`: filled with `PulseColor.streaming` tint, white text.
+   - `.secondary`: glass-3 fill, primary text.
+   - `.ghost`: transparent, hover wash on hover.
+   - All variants: PulseRadius.md, PulseSpacing.s3 padding, PulseFont.body, focused-state ring in `PulseColor.streaming`.
+
+### Verification
+- Swift build clean.
+- Create a `ThemePreviewView` (DEBUG-only) showing every color/font/spacing/button variant. Eyeball-match against the design HTML opened in a browser side-by-side.
+- All existing views still build and look identical (no migration yet).
+
+### Commits
+- `theme: add OKLCH helper + PulseTheme tokens`
+- `theme: add GlassPanel, BreathingPulse, PulseRing, PulseButton modifiers`
+- `theme: register Inter + JetBrains Mono fonts`
+
+---
+
+## Phase 2 — Refactor shared components
+
+**Goal**: All shared components consume `PulseTheme`. Add `PulseButton` to the design system. No new behavior.
+
+### Files touched
+
+- `StatusDotView.swift` — color map: `.idle → .idle`, `.active → .streaming`, `.needsApproval → .approval`. Replace hand-rolled pulse with `.breathing()`. Add `PulseRing` overlay when `.needsApproval`.
+- `ToolIconView.swift` — keep per-tool color logic but map to PulseColor where possible (paths use `.streaming` mint, code uses `.text`, etc.).
+- `CommandPreviewView.swift` — replace hardcoded green/black with `PulseColor.text` + `PulseColor` neutrals; use `PulseFont.code` for command text.
+- New: `Agent Monitor/Agent Pulse/Components/PulseButton.swift` — already created in Phase 1; this phase wires it to its first consumers (none yet, but a `ButtonPreview` test).
+
+### Verification
+- Existing snapshot/unit tests still pass.
+- Manual: open the app, status dots animate correctly, approval card preview reads cleanly.
+- `liveState` transitions still fire (verify NSLog tail).
+
+### Commits
+- `theme: migrate StatusDotView to PulseTheme + breathing`
+- `theme: migrate ToolIconView color palette`
+- `theme: migrate CommandPreviewView typography`
+
+---
+
+## Phase 3 — Floating widget redesign
+
+**Goal**: Floating widget reads as the canonical example of the new design system. Glass panel, amber-for-approval, breathing idle.
+
+### Files touched
+
+- `FloatingWindowManager.swift` — `FloatingAgentView`: outer `.glassPanel(.primary)`, border modulates between `PulseColor.hairline` (idle) and `PulseColor.approval` (when approval selected — replaces existing red).
+- `AgentOverlayRow` (in same file) — row hover uses `.glassPanel(.hoverWash)`.
+- `FloatingPanel.swift` — NSPanel configuration: `.titleBarStyle = .none`, transparent background (so SwiftUI's glass shows through), `.isMovableByWindowBackground = true`.
+
+### Density tuning
+- 1–5 agents: existing vertical stack.
+- 6+ agents: switch to 2-column auto-fit grid (widget grows to ~440pt wide). Constant: `Constants.UI.floatingWidgetWideAgentThreshold = 6`.
+- 8+ agents: list becomes scrollable inside fixed panel height. Constant: `Constants.UI.floatingWidgetMaxAgentsBeforeScroll = 8`.
+
+### Verification
+- Open the widget with 1, 3, 6, 12 simulated agents (use `SimulatorManager` test mode).
+- Trigger an approval, confirm border turns amber (not red).
+- Idle widget — confirm subtle breathing on the title accent dot (not full widget — that'd be distracting).
+- Drag widget around the screen — glass should track the desktop content beneath it.
+
+### Commits
+- `floating: glass panel + amber-for-approval`
+- `floating: 2-column grid for 6+ agents, scrollable for 8+`
+
+---
+
+## Phase 4 — Approval card redesign
+
+**Goal**: Approval is the highest-stakes interaction. Card reads cleanly, options are unambiguous, keyboard works.
+
+### Files touched
+
+- `ApprovalDetailView.swift` (full-window modal) — nested `.glassPanel(.nested)`. Question in `PulseFont.h1`. Tool badge uses `PulseColor.approval` (replaces orange).
+- `CompactApprovalCard` (inside `FloatingAgentView`) — same treatment, smaller spacing.
+- Both — option buttons:
+  - Default option (the one with `❯` marker in the prompt): `PulseButton(.primary)`.
+  - Other options: `PulseButton(.secondary)`.
+  - Option labels in `PulseFont.body`, descriptions (when present, e.g. "Yes, and don't ask again for: …") below in `PulseFont.small` + secondary text color.
+  - Keyboard: `.focusable()` chain, `.onKeyPress(.upArrow)` / `.onKeyPress(.downArrow)` to cycle, `.onKeyPress(.return)` to submit, `.onKeyPress(.escape)` to dismiss.
+
+### Acceptance
+- Variants render correctly: 2 options (no description), 3+ options (with descriptions), 4+ options (multi-line descriptions wrap properly).
+- Esc/Enter/Arrow keys work without mouse.
+- Sending an option via button click and via Enter both call `logMonitor.sendApprovalOption` identically.
+
+### Verification
+- Manually trigger each prompt shape (Bash approval, Edit approval, AskUserQuestion with custom options).
+- Confirm `ui.approvalCardKbdNav` metric increments on keyboard use.
+
+### Commits
+- `approval: nested glass + amber tint + typography pass`
+- `approval: keyboard navigation (arrows + enter + esc)`
+
+---
+
+## Phase 5 — Main app window redesign
+
+**Goal**: Main window matches widget visual language. 3-column layout matches the design's full-screen frame.
+
+### Files touched
+
+- `ContentView.swift` — convert to NSSplitView (3 panes): sessions sidebar, terminal center, activity timeline right. Default split: 240 / flex / 280.
+- `TerminalTabBar.swift` — tab text → `PulseFont.meta` (mono). Active tab underline → `PulseColor.streaming`.
+- `TerminalWindowView.swift` — sidebar uses `.glassPanel(.primary)`. Terminal area keeps `Color.black` background (terminal needs to be opaque).
+- New: `ActivityTimelineView.swift` — right column showing event stream: tool calls, file edits, approvals. Read-only.
+
+### Empty / setup states
+- `EmptyStateView.swift` — adopt the OnboardingView visual treatment (already glass-friendly).
+- Add: `NoPermissionView.swift`, `SetupView.swift` — share the same hero icon / glass card pattern.
+
+### Verification
+- Resize main window → sidebar/terminal/activity all reflow.
+- Test mode banner integrates with glass header (no awkward overlap).
+- Activity timeline updates live as the terminal produces output (subscribes to `liveState`).
+
+### Commits
+- `main: 3-column NSSplitView (sessions / terminal / activity)`
+- `main: ActivityTimelineView`
+- `main: empty / no-permission / setup states unified visual`
+
+---
+
+## Phase 6 — Polish (light mode, motion, a11y)
+
+**Goal**: Adapt for light mode, respect accessibility settings, polish state-transition motion.
+
+### Light mode
+- Add `PulseColor.adaptiveBackground` etc. that branch on `colorScheme`.
+- Light mode OKLCH accents: L=0.45, same C and H. Verify perceptual parity dark↔light.
+- Glass panels in light mode: lighter base, same alpha layering.
+
+### Motion polish
+- Transitions between `liveState` values (.startup → .streaming → .quiet → .needsApproval) should animate dot color/scale changes with `PulseMotion.ease(.default)` over 220ms.
+- Approval card insert: `.transition(.scale.combined(with: .opacity))` with `PulseMotion.ease(.snap)`.
+
+### Accessibility
+- `accessibilityReduceMotion` → disable `.breathing()`, `PulseRing`, all state transitions. Use instantaneous color change.
+- `accessibilityReduceTransparency` → glass panels become opaque `Color(.windowBackgroundColor)`.
+- `accessibilityIncreaseContrast` → text colors shift to `.text` (highest contrast tier only).
+- VoiceOver: approval options each get a meaningful `.accessibilityLabel("Option \(n): \(label). \(description)")` and `.accessibilityAddTraits(.isButton)`.
+
+### Commits
+- `theme: light mode adaptation`
+- `polish: state-transition motion`
+- `a11y: reduceMotion / reduceTransparency / VoiceOver labels`
+
+---
+
+## Files touched (full inventory)
+
+```
+NEW
+  Agent Monitor/Agent Pulse/Theme/PulseTheme.swift
+  Agent Monitor/Agent Pulse/Theme/Color+OKLCH.swift
+  Agent Monitor/Agent Pulse/Theme/GlassPanel.swift
+  Agent Monitor/Agent Pulse/Theme/BreathingPulse.swift
+  Agent Monitor/Agent Pulse/Theme/PulseRing.swift
+  Agent Monitor/Agent Pulse/Theme/PulseButton.swift
+  Agent Monitor/Agent Pulse/Theme/ThemePreviewView.swift   (DEBUG only)
+  Agent Monitor/Agent Pulse/ActivityTimelineView.swift     (Phase 5)
+  Agent Monitor/Agent Pulse/Resources/Fonts/Inter*.ttf
+  Agent Monitor/Agent Pulse/Resources/Fonts/JetBrainsMono*.ttf
+
+MODIFIED
+  Agent Monitor/Agent Pulse/StatusDotView.swift
+  Agent Monitor/Agent Pulse/ToolIconView.swift
+  Agent Monitor/Agent Pulse/CommandPreviewView.swift
+  Agent Monitor/Agent Pulse/FloatingWindowManager.swift
+  Agent Monitor/Agent Pulse/FloatingPanel.swift
+  Agent Monitor/Agent Pulse/ApprovalDetailView.swift
+  Agent Monitor/Agent Pulse/ContentView.swift
+  Agent Monitor/Agent Pulse/TerminalTabBar.swift
+  Agent Monitor/Agent Pulse/TerminalWindowView.swift
+  Agent Monitor/Agent Pulse/MenuBarMenuView.swift
+  Agent Monitor/Agent Pulse/Agent_PulseApp.swift           (menu bar icon tint)
+  Agent Monitor/Agent Pulse/OnboardingView.swift
+  Agent Monitor/Agent Pulse/EmptyStateView.swift
+  Agent Monitor/Agent Pulse/Constants.swift                (UI thresholds)
+  Info.plist                                                (font registration)
+
+UNCHANGED (logic untouched)
+  Agent Monitor/Agent Pulse/ClaudeLogMonitor.swift
+  Agent Monitor/Agent Pulse/TerminalLauncher.swift
+  Agent Monitor/Agent Pulse/PulseProcessTerminalView.swift
+  Agent Monitor/Agent Pulse/TerminalPromptDetector.swift
+  All Hooks/state machine/parser code
 ```
 
-`didReceiveOutput`:
-1. `lastOutputAt = Date()`
-2. If state was `.quiet` or `.needsApproval`, drop back to `.streaming` and clear timer; otherwise just refresh timer.
-3. Schedule (or reschedule) `quietTimer` for `quietThreshold`. On fire, transition to `.quiet` and call `runPromptDetection()`.
-
-`didReceiveBell`: bump `PulseMetrics.bellEvents`, log. If currently `.quiet` or `.needsApproval`, immediately re-run detection (bell often coincides with prompt render).
-
-### `runPromptDetection()`
-- Calls `snapshotLastLines(n: 20)` (uses `terminal.getText`).
-- Passes the snapshot to `TerminalPromptDetector.detect(_:)`.
-- If a match, set `liveState = .needsApproval(prompt: detected)`.
-- Else leave `liveState = .quiet`.
-
-### Coordinator changes (`NativeTerminalView.Coordinator`)
-Currently every delegate method is a no-op stub. Implement:
-- `rangeChanged(...)` → `parent.launcher.didReceiveOutput()`
-- `handleBell(...)` → `parent.launcher.didReceiveBell()`
-
-Hold a weak ref to the launcher in the Coordinator (already accessible via `parent.launcher`).
-
-## Phase C — `TerminalPromptDetector` (pure parser)
-
-New file `TerminalPromptDetector.swift`. Pure functions, no SwiftTerm dependency — operates on plain `String`.
-
-```swift
-struct ApprovalOption: Identifiable, Equatable {
-    let id: String           // "1", "2", ...
-    let label: String        // "Yes"
-    let payload: String      // "1\n"
-    let isDefault: Bool      // true if "❯" marked this line
-}
-
-struct DetectedPrompt: Equatable {
-    let questionLine: String                 // "Do you want to proceed?"
-    let options: [ApprovalOption]            // ordered
-    let footerSeen: Bool                     // saw "Esc to cancel · Tab to amend"
-}
-
-enum TerminalPromptDetector {
-    static func detect(_ buffer: String) -> DetectedPrompt? { ... }
-}
-```
-
-### Parsing rules (v1)
-- Find the **last** occurrence of `"Do you want to proceed?"` in the buffer (most recent prompt).
-- From the next non-empty line forward, match lines against `^\s*(❯\s*)?(\d+)\.\s+(.+?)\s*$`.
-- Stop at first non-matching line OR at the footer line containing `Esc to cancel`.
-- Require at least 2 options for a positive match (avoid false positives on stray "1." lines).
-- `payload` = `"\(index)\n"` (index from the regex, not array position).
-- `isDefault` set on the option whose line had `❯`.
-
-Variant patterns to handle but defer to v2:
-- AskUserQuestion in TUI form (different header)
-- y/N single-key prompts
-- Multi-page prompts that scroll
-
-For unknown prompt shapes: return `nil` (we'll add a generic "approval suspected, options unknown" fallback in Phase D using `bellCount` if needed; not in v1).
-
-## Phase D — Data model + dispatch
-
-### `AgentState.swift`
-Add `controlMode: ControlMode` to `Agent` (default `.watching`, set to `.owned` when a launcher is created for the agent).
-
-Replace `PendingApproval` with a richer model (or extend it):
-```swift
-struct PendingApproval: Identifiable {
-    let id: String           // tool_use id when watching, otherwise UUID
-    let toolName: String
-    let description: String
-    let timestamp: Date
-    let source: ApprovalSource    // .ownedTerminal(prompt: DetectedPrompt) | .jsonl(rawInput: [String:AnyCodable])
-}
-```
-
-Helpers: `var options: [ApprovalOption]?` returns options for `.ownedTerminal` case.
-
-### `ClaudeLogMonitor`
-- Bridge: observe each launcher's `liveState` (Combine sink). On `.needsApproval(prompt)`, find the launcher's `agent.id`, set agent's `pendingApprovals` to a single `PendingApproval(source: .ownedTerminal(prompt))`, set `status = .needsApproval`, and update `agentNeedingApproval`.
-- On launcher returning to `.streaming` / `.quiet` (no detected prompt), clear approval state if it came from `.ownedTerminal`.
-- New: `func sendApprovalOption(_ option: ApprovalOption, for agentId: String)`. Looks up launcher via `terminalTabs` + `terminalLaunchers`. Calls `launcher.send(text: option.payload)`. Clears the agent's pending approval. Increments `approvalsSent` metric.
-- Keep existing JSONL-based `startPermissionTimer` ONLY for `controlMode == .watching` agents (where we have no PTY). For `.owned`, the buffer detector is authoritative.
-
-### Backward compat
-Keep `approveAgent(_:)` for the brief transition window: if agent is `.owned` and has a `.ownedTerminal` approval, pick the first option (or the `isDefault` one) and call `sendApprovalOption`. Otherwise, the legacy flag-file write. Delete the wrapper after Phase E lands.
-
-## Phase E — UI
-
-### `ApprovalDetailView`
-- If `agent.primaryApproval?.options` is non-nil and non-empty: render one button per option, vertically stacked. Style: primary (`.borderedProminent`) for the `isDefault` option; secondary (`.bordered`) for others. Plus a "Dismiss" button at the bottom.
-- Else: keep current Approve/Dismiss.
-- Replace the "Approve writes a flag file…" disclaimer with: "Sends your choice directly to the terminal" (in the options branch).
-- On click: call `logMonitor.sendApprovalOption(option, for: agent.id)`.
-
-### `FloatingWindowManager.CompactApprovalCard`
-Same change. Horizontal layout if 2 options, vertical if 3+.
-
-### Agent rows
-Show "Watching" subscript when `agent.controlMode == .watching`. No regression for owned agents.
-
-## Phase F — Tests
-
-New `Agent_MonitorTests`:
-1. `TerminalPromptDetector` against the **exact buffer text** captured in screenshots (eval prompt, open prompt, etc.). Fixtures inline.
-2. Detector rejects:
-   - Empty buffer
-   - Buffer with no "Do you want to proceed?" string
-   - Only one numbered option (false positive avoidance)
-   - "Do you want to proceed?" followed by no numbered lines (just question, no options)
-3. Detector handles:
-   - `❯` on option 1
-   - `❯` on option 2
-   - Footer line stops parsing
-   - Multiple consecutive prompts in buffer (uses the last one)
-4. Activity state transitions on `TerminalLauncher`:
-   - `startup → streaming` on first `didReceiveOutput`
-   - `streaming → quiet` after `quietThreshold` of no output
-   - `quiet → needsApproval` when detector matches
-   - `needsApproval → streaming` on next `didReceiveOutput` (user typed something → keystroke went through)
-
-Manual verification (mandatory before claiming done):
-1. Open a tab in Pulse, run `claude` inside.
-2. Ask Claude to do a non-pre-approved Bash. Watch widget transition Streaming → Quiet → NeedsApproval, showing labels "Yes" / option 2 / "No".
-3. Click an option button. Verify Claude Code accepts and the prompt clears.
-4. Run a long-running command (e.g. `sleep 5`). Verify widget stays Streaming throughout.
-5. Press Esc on a prompt yourself. Verify widget returns to Streaming without false approval.
-
-## Files touched
-
-| File | Phase |
-|---|---|
-| `Agent Monitor/Agent Pulse/PLAN.md` | This file — A |
-| `Agent Monitor/Agent Pulse/ClaudeLogMonitor.swift` | A revert, D bridge & dispatch |
-| `Agent Monitor/Agent Pulse/TerminalLauncher.swift` | A revert, B callbacks/state |
-| `Agent Monitor/Agent Pulse/TerminalView.swift` | B coordinator wiring |
-| `Agent Monitor/Agent Pulse/TerminalPromptDetector.swift` (NEW) | C |
-| `Agent Monitor/Agent Pulse/AgentState.swift` | D data model |
-| `Agent Monitor/Agent Pulse/ApprovalDetailView.swift` | E |
-| `Agent Monitor/Agent Pulse/FloatingWindowManager.swift` | E |
-| `Agent Monitor/Agent PulseTests/Agent_MonitorTests.swift` | F |
-| `.knowledge/decisions/007-approval-flow-incomplete.md` | Amend with empirical finding |
-| `.knowledge/decisions/008-buffer-driven-status.md` (NEW) | The new architecture |
-| `.knowledge/modules/core-components.md` | Reflect new APIs |
-
-## Order of execution
-
-1. Phase A — revert probe (clean baseline)
-2. Knowledge update (record findings before they fade)
-3. Phase B — launcher state + coordinator
-4. Phase C — detector + unit tests (independent of UI; testable in isolation)
-5. Phase D — bridge detector → agent.pendingApprovals; dispatch via PTY
-6. Phase E — UI
-7. Phase F — manual verification
+---
 
 ## Risks & mitigations
 
 | Risk | Mitigation |
 |---|---|
-| `quietThreshold` too short → flicker between Streaming/Quiet during normal output bursts | Start at 500ms; if too eager, bump to 750–1000ms. Easy tune. |
-| Prompt regex misses an option line because of trailing whitespace / weird chars | Loose regex with `\s*` everywhere; tests with literal screenshot text. |
-| Detector false positive on shell output that *quotes* "Do you want to proceed?" | Require ≥2 numbered option lines following + footer hint preferred. |
-| Two simultaneous Claude Code sessions in the same project conflate agent state | Already broken today (same JSONL → same agentId). Out of scope for this fix; flag as known issue. |
-| Multi-question AskUserQuestion in TUI | Out of v1. v1 handles first-question-only. Document. |
-| Detector runs while terminal is mid-redraw and gets a partial buffer | Only triggered after `quietThreshold` of no `rangeChanged`, so guaranteed stable. |
+| OKLCH→sRGB conversion off by a perceivable amount | Spot-check 5 sample colors against Safari devtools rendering of the same OKLCH values. Use the Color CSS Module Level 4 reference algorithm verbatim — no shortcuts. |
+| Glass panels feel "samey" / hard to distinguish hierarchy | Two layers of glass (primary / nested) + hairline borders. If still flat, increase nested panel alpha by 10%. |
+| Breathing pulse becomes annoying / distracting | Apply sparingly — only to streaming status dots and idle widget accent. NEVER to large surfaces, text, or the approval card itself. Respect reduceMotion in Phase 6. |
+| Amber for approval is too subtle vs. red | If user testing shows misses, add a brighter `PulseColor.approvalStrong` (higher C) and use it on the border + dot when an approval has been pending > 30 seconds. Defer to post-launch. |
+| Font loading races first paint | Use `.onAppear { _ = Font(...) }` warm-up on root view, or accept brief Inter fallback to system. macOS handles this gracefully. |
+| Light mode looks like a half-baked dark adaptation | Defer light mode entirely until Phase 6, with explicit re-mocking. Don't ship partial light support before then. |
+| `ultraThinMaterial` looks different on Tahoe vs older macOS | Min macOS already 14+. Test on the user's actual machine (Tahoe 25.5). If older targets matter later, add fallback. |
+
+---
+
+## Order of execution
+
+1. Land Phase 1 fully (no UI changes — safe to merge to main).
+2. Land Phase 2 (shared components migrate — visible but minor change).
+3. Phases 3, 4, 5 can land independently or in parallel. Recommended order: 4 (approval card — highest-stakes) → 3 (widget — most-seen surface) → 5 (main window — biggest layout change).
+4. Phase 6 last — light mode + a11y polish after all surfaces are stable.
+
+Each phase ends with a build-green verification + manual smoke test of the affected surfaces before committing.
+
+---
+
+## Acceptance criteria (overall)
+
+- All status semantics across the app use `PulseColor` tokens — zero `Color.red/blue/green/orange` literals remain except in tests.
+- All padding/spacing/radius values use `PulseSpacing` / `PulseRadius` — zero ad-hoc integers in views.
+- Floating widget reads as glass on top of desktop content (verifiable by dragging it over a colored window).
+- Approval card supports keyboard nav and renders correctly for 2, 3, 4+ option shapes.
+- `accessibilityReduceMotion` and `accessibilityReduceTransparency` are honored.
+- Build clean, unit tests pass, manual smoke test of approval flow still works end-to-end (regression check on commit `6b37104`'s functionality).
