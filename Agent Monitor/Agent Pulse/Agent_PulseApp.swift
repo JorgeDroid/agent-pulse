@@ -71,8 +71,25 @@ struct Agent_PulseApp: App {
                     openTerminalWindow()
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
+
+                Button("Open Dashboard") {
+                    openDashboardWindow()
+                }
+                .keyboardShortcut("d", modifiers: [.command])
             }
         }
+
+        // MARK: - Dashboard Window (full agent list view)
+        WindowGroup("Agent Pulse Dashboard", id: "dashboard") {
+            ContentView()
+                .environmentObject(accessManager)
+                .environmentObject(logMonitor)
+                .environmentObject(simulator)
+                .environmentObject(floatingManager)
+        }
+        .windowStyle(.titleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 480, height: 640)
 
         // MARK: - Menu Bar Status Icon
         MenuBarExtra("Agent Pulse", systemImage: menuBarIcon) {
@@ -83,6 +100,16 @@ struct Agent_PulseApp: App {
                 .environmentObject(floatingManager)
         }
         .menuBarExtraStyle(.menu)
+    }
+
+    /// Brings the Dashboard window forward, opening it if needed.
+    private func openDashboardWindow() {
+        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "dashboard" }) {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     /// Opens (or focuses) the terminal WindowGroup.
@@ -125,6 +152,14 @@ struct MenuBarMenuView: View {
             }
 
             Divider()
+
+            Button("Open Dashboard") {
+                NSApp.activate(ignoringOtherApps: true)
+                if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "dashboard" }) {
+                    window.makeKeyAndOrderFront(nil)
+                }
+            }
+            .keyboardShortcut("d", modifiers: [.command])
 
             Button("Open Terminal Window") {
                 NSApp.activate(ignoringOtherApps: true)

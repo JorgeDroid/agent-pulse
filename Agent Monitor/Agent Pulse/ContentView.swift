@@ -97,7 +97,8 @@ struct ContentView: View {
                 }
             }
         }
-        .frame(width: Constants.UI.mainWindowWidth, height: logMonitor.terminalTabs.isEmpty ? Constants.UI.mainWindowHeightCollapsed : Constants.UI.mainWindowHeightExpanded)
+        .frame(minWidth: Constants.UI.mainWindowWidth, idealWidth: 480, maxWidth: .infinity,
+               minHeight: Constants.UI.mainWindowHeightCollapsed, idealHeight: 640, maxHeight: .infinity)
         .onChange(of: accessManager.monitoredFolderURL) { _, newURL in
             if !simulator.isTesting, let url = newURL {
                 logMonitor.startMonitoring(in: url)
