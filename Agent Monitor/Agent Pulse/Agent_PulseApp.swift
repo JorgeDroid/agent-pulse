@@ -8,6 +8,10 @@ struct Agent_PulseApp: App {
     @StateObject private var simulator = SimulatorManager()
     @StateObject private var floatingManager = FloatingWindowManager()
 
+    init() {
+        FontRegistrar.registerBundledFonts()
+    }
+
     var menuBarIcon: String {
         if logMonitor.agents.contains(where: { $0.status == .needsApproval }) {
             return "exclamationmark.circle.fill"
