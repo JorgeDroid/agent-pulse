@@ -2,58 +2,53 @@ import SwiftUI
 
 struct CommandPreviewView: View {
     let command: String
-    @State private var isCopied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: PulseSpacing.s2) {
             HStack {
                 Label("Command", systemImage: "terminal.fill")
-                    .font(.caption)
-                    .fontWeight(.semibold)
-                    .foregroundColor(.secondary)
+                    .font(PulseFont.small)
+                    .foregroundStyle(PulseColor.text3)
 
                 Spacer()
 
                 Button(action: copyCommand) {
                     Image(systemName: "doc.on.doc")
-                        .font(.caption)
-                        .foregroundColor(.blue)
+                        .font(.system(size: 11))
+                        .foregroundStyle(PulseColor.text2)
                 }
+                .buttonStyle(.plain)
                 .help("Copy command")
             }
 
             ScrollView(.horizontal) {
                 Text(command)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundColor(.green)
+                    .font(PulseFont.code)
+                    .foregroundStyle(PulseColor.text)
                     .lineLimit(1)
-                    .padding(8)
+                    .padding(PulseSpacing.s2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(height: 40)
-            .background(Color.black.opacity(0.3))
-            .cornerRadius(4)
+            .background(PulseColor.glass2)
+            .cornerRadius(PulseRadius.sm)
         }
-        .padding(8)
-        .background(Color.gray.opacity(0.1))
-        .cornerRadius(6)
+        .padding(PulseSpacing.s2)
+        .background(PulseColor.glass3.opacity(0.5))
+        .cornerRadius(PulseRadius.md)
     }
 
     private func copyCommand() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(command, forType: .string)
-
-        isCopied = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            isCopied = false
-        }
     }
 }
 
 #Preview {
-    VStack(spacing: 20) {
+    VStack(spacing: PulseSpacing.s4) {
         CommandPreviewView(command: "ls -la /Users/leo/Documents")
         CommandPreviewView(command: "find . -name '*.swift' -type f | xargs grep 'TODO' | head -20")
     }
-    .padding()
+    .padding(PulseSpacing.s5)
+    .background(Color.oklch(0.14, 0.02, 260))
 }

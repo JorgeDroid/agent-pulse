@@ -2,72 +2,47 @@ import SwiftUI
 
 struct StatusDotView: View {
     let status: AgentStatus
-    @State private var isPulsing = false
 
-    var color: Color {
+    private var color: Color {
         switch status {
-        case .active:
-            return .green
-        case .idle:
-            return .blue
-        case .needsApproval:
-            return .red
+        case .active:        return PulseColor.streaming
+        case .idle:          return PulseColor.idle
+        case .needsApproval: return PulseColor.approval
         }
-    }
-
-    var shouldPulse: Bool {
-        status == .active || status == .needsApproval
-    }
-
-    var pulseSpeed: Double {
-        status == .needsApproval ? Constants.UI.animationDurationUrgent : Constants.UI.animationDurationActive
     }
 
     var body: some View {
         ZStack {
-            // Outer halo ring (fades out)
-            if shouldPulse {
-                Circle()
-                    .stroke(color.opacity(0.3), lineWidth: 2)
-                    .frame(width: 20, height: 20)
-                    .scaleEffect(isPulsing ? 1.4 : 0.8)
-                    .opacity(isPulsing ? 0 : 0.8)
-
-                // Middle glow
-                Circle()
-                    .fill(color.opacity(0.2))
-                    .frame(width: 18, height: 18)
-                    .scaleEffect(isPulsing ? 1.2 : 0.9)
-                    .opacity(isPulsing ? 0.1 : 0.4)
+            if status == .needsApproval {
+                PulseRing(color: color)
+                    .frame(width: Constants.UI.statusDotSize, height: Constants.UI.statusDotSize)
             }
 
-            // Core dot
             Circle()
                 .fill(color)
                 .frame(width: Constants.UI.statusDotSize, height: Constants.UI.statusDotSize)
-                .shadow(color: color.opacity(shouldPulse ? 0.8 : 0.3), radius: shouldPulse && isPulsing ? 6 : 2)
-                .scaleEffect(shouldPulse && isPulsing ? 1.15 : 1.0)
+                .shadow(color: color.opacity(status == .idle ? 0 : 0.6), radius: 4)
+                .breathing(status != .idle)
         }
         .frame(width: Constants.UI.statusDotHaloSize, height: Constants.UI.statusDotHaloSize)
-        .animation(
-            shouldPulse
-                ? .easeInOut(duration: pulseSpeed).repeatForever(autoreverses: true)
-                : .default,
-            value: isPulsing
-        )
-        .onAppear {
-            isPulsing = true
-        }
     }
 }
 
 #Preview {
-    VStack(spacing: 20) {
-        HStack(spacing: 20) {
+    HStack(spacing: PulseSpacing.s5) {
+        VStack(spacing: PulseSpacing.s2) {
             StatusDotView(status: .active)
+            Text("active").font(PulseFont.small).foregroundStyle(PulseColor.text3)
+        }
+        VStack(spacing: PulseSpacing.s2) {
             StatusDotView(status: .idle)
+            Text("idle").font(PulseFont.small).foregroundStyle(PulseColor.text3)
+        }
+        VStack(spacing: PulseSpacing.s2) {
             StatusDotView(status: .needsApproval)
+            Text("approval").font(PulseFont.small).foregroundStyle(PulseColor.text3)
         }
     }
-    .padding()
+    .padding(PulseSpacing.s6)
+    .background(Color.oklch(0.14, 0.02, 260))
 }
