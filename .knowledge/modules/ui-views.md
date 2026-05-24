@@ -1,285 +1,157 @@
 ---
 module: ui-views
 updated: 2026-05-23
-files: ["Agent Monitor/Agent Pulse/**View.swift","Agent Monitor/Agent Pulse/ContentView.swift","Agent Monitor/Agent Pulse/Theme/**"]
+files: ["Agent Monitor/Agent Pulse/**View.swift","Agent Monitor/Agent Pulse/ContentView.swift","Agent Monitor/Agent Pulse/Theme/**","Agent Monitor/Agent Pulse/Agent_PulseApp.swift"]
 ---
 
 # UI Views & Components
 
-> **Note (2026-05-23)**: A holistic redesign is in progress per [[010-ui-redesign-glass-tokens]] and `PLAN.md`. The sections below document **current** state. The "Planned Redesign Target" section at the end documents the target each view should converge on.
+> All visible surfaces shipped on the holistic redesign per [[010-ui-redesign-glass-tokens]] as of 2026-05-23. Token palette: `PulseColor` (mint streaming, amber approval, slate idle), `PulseFont` (Inter + JetBrains Mono variable), `PulseSpacing/Radius/Motion`. Glass panels via `.glassPanel(.primary|.nested|.hoverWash)`. Breathing pulse via `.breathing()`. See [[design-system]] for the token catalog.
 
-## Main Application (Agent_PulseApp.swift)
+## Scenes (Agent_PulseApp.swift)
 
-Entry point defining two Scenes:
+The app exposes **three windows + one menu bar dropdown**, all sharing the same observable state objects (`accessManager`, `logMonitor`, `simulator`, `floatingManager`).
 
-### Terminal Window
-- **ID**: "terminal"
-- **Default size**: 800×500
-- **Content**: TerminalWindowView
-- **Environment**: accessManager, logMonitor, simulator, floatingManager injected
-- **Keyboard shortcuts**:
-  - ⌘T: New Terminal
-  - ⇧⌘T: Open Terminal Window
-- **Lifecycle**:
-  - onAppear: Request notification permission, start monitoring
-  - onChange(monitoredFolderURL): Restart monitoring if changed
-  - onChange(testFolderURL): Restart monitoring in test mode
+| Scene | ID | Default size | Shortcut | Content |
+|---|---|---|---|---|
+| Terminal Window | `terminal` | 800×500 | `⇧⌘T` | `TerminalWindowView` — tabbed embedded SwiftTerm |
+| Dashboard | `dashboard` | 480×640 | `⌘D` | `ContentView` — full agent list + recent sessions |
+| Floating widget | (NSPanel) | 280×auto | auto-shown on launch | `FloatingAgentView` — always-on-top HUD |
+| Menu bar extra | — | dropdown | — | `MenuBarMenuView` |
 
-### Menu Bar Extra
-- **Icon**: Dynamic based on agent status
-  - Red (exclamation.circle.fill): Needs approval *(target: amber, per ADR 010)*
-  - Green (waveform.path.ecg): Active agents *(target: mint streaming)*
-  - Blue (waveform.path): Idle/no agents *(target: idle slate)*
-- **Content**: MenuBarMenuView
+`Agent_PulseApp.init()` calls `FontRegistrar.registerBundledFonts()` so Inter + JetBrains Mono resolve before the first view loads.
 
-## Main Content (ContentView.swift)
+### Menu bar icon (dynamic)
+- `exclamationmark.circle.fill` — any agent `.needsApproval`
+- `waveform.path.ecg` — any agent `.active`
+- `waveform.path` — idle / no agents
 
-Central UI combining agent list + terminal:
+## Floating widget (FloatingWindowManager.swift)
 
-### Layout
-- HeaderView (top controls)
-- TEST MODE banner (if simulator.isTesting)
-- Main content area:
-  - If no access: empty state prompting for permission
-  - If agents empty: EmptyStateView
-  - Else: AgentListView
-- TerminalTabBar (if tabs exist)
-- NativeTerminalView (if tabs exist)
+Always-on-top compact HUD, 280pt wide. Top-right of main screen on launch. Visible across Spaces.
 
-### HeaderView Controls
-- Title: "Agent Pulse"
-- Filter button: Toggle "showActiveOnly" (only non-idle agents)
-- Playback speed display: "1.0x", "2.0x" (test mode only)
-- Test mode toggle: Blue play → Red stop
-- Pin button: Show/hide floating overlay
-- Exit button: Quit app
+### Outer container
+- `.glassPanel(.primary)` — material + glass-1 tint + 0.5px hairline + layered shadow.
+- `.overlay(RoundedRectangle.strokeBorder(PulseColor.approval.opacity(0.5)))` when an approval card is showing; transparent otherwise (hairline shows through). Animated with `PulseMotion.ease`.
+- `.animation(PulseMotion.snap, value: selectedApprovalAgentId)` on insertion.
 
-### Agent List (AgentListView)
-- List of agents sorted by lastUpdate
-- Each row shows:
-  - StatusDot (animated pulse)
-  - Agent name + current action text
-  - Orange exclamation if needs approval
-- Tap opens terminal + shows detail view if approval needed
+### Header
+- `waveform.path.ecg` icon — switches between `PulseColor.streaming` (any non-idle agent) and `PulseColor.text3` (all idle), with `.breathing()` on the mint state.
+- Title in `PulseFont.h2`.
+- Terminal-window button in `PulseColor.text3`.
 
-### Status Dot Animation *(current — superseded by ADR 010)*
-- **.active**: Green, 1.0s pulse
-- **.idle**: Blue faded, no pulse
-- **.needsApproval**: Red, 0.6s urgent pulse
-- Halo + glow effect when active/approval
+### Content states (mutually exclusive)
+1. **Approval selected** → `CompactApprovalCard` inline, replaces the list (see below).
+2. **No access** → `OnboardingView`.
+3. **No agents AND no recent sessions** → moon icon + "No Agents" in `PulseColor.text3`.
+4. **Default** → `ScrollView` with `AgentOverlayRow` per agent + optional `RecentSessionsView` underneath.
 
-### Empty State
-- Moon icon + "No Active Agents" text
+### TEST MODE pill
+Bottom of widget when `simulator.isTesting`. Rendered in `PulseColor.quiet.opacity(0.6)` (informational, not alarm). `PulseFont.meta` (JetBrains Mono).
+
+### AgentOverlayRow
+Per-agent line. Dot uses `PulseColor.streaming/idle/approval`, animated with `.breathing()` when non-idle. Name in `PulseFont.body`. Trailing detail:
+- `controlMode == .watching` → "Watching" in `PulseFont.small`, `PulseColor.text4`, italic.
+- `status == .needsApproval` → `exclamationmark.triangle.fill` in `PulseColor.approval`.
+- `status == .active` with `currentActionText` → action text in `PulseFont.small` / `text3`.
+- Else → status name in `PulseFont.small` / `text3`.
+
+Hover wash: `PulseColor.glass3` background on hover, animated with `PulseMotion.easeFast`.
+
+### CompactApprovalCard (inline in widget)
+Renders when the user taps a `.needsApproval` agent or when `logMonitor.agentNeedingApproval` fires.
+
+- Padding `PulseSpacing.s3`, spacing `PulseSpacing.s2` between rows.
+- Header: amber dot with `.breathing()` + agent name in `PulseFont.h2` + dismiss `xmark`.
+- Tool row: SF Symbol + tool name in `PulseColor.approval` + truncated description.
+- Command preview (if available): `PulseFont.code` on `PulseColor.glass2`, max 54pt height.
+- File path pill (alternate to command preview): `PulseColor.streaming` (mint) tint on 10% bg.
+- **Option buttons**:
+  - ≤2 options → `HStack` with `lineLimit(2)` + `minimumScaleFactor(0.85)`.
+  - 3+ options → `VStack` with `lineLimit(3)`.
+  - Default option (marked `❯` in the prompt) → `PulseButton(.primary)`.
+  - Other options → `PulseButton(.secondary)`.
+- **Keyboard nav** (focusable container):
+  - `↑/↓` cycles focus through options (`@FocusState` bound to option id).
+  - `Return` invokes the focused option (or `onApprove()` when no options).
+  - `Escape` dismisses.
+- VoiceOver: each option button has `accessibilityLabel("Option N: <label>. Default selection." if isDefault)` + `accessibilityHint` + `.isButton` trait.
+
+## Dashboard window (ContentView.swift)
+
+`⌘D` from anywhere in the app. 480×640 default, resizable (`minWidth: 300, maxWidth: .infinity`).
+
+### Layout (top to bottom)
+- `HeaderView`: title `PulseFont.h1` + filter / test-mode / pin / quit buttons in `PulseColor` tints (streaming, error, approval, text3 respectively).
+- Source-filter strip: glass-3 background, `SourceFilterMenu` chip.
+- TEST MODE ACTIVE banner: `PulseColor.quiet` info color.
+- Content:
+  - No access → triangle in `PulseColor.approval` + "~/.claude not found".
+  - Empty → `EmptyStateView` (moon icon + "No Active Agents").
+  - Else → `AgentListView` + `RecentSessionsView`.
+- Terminal tab bar + embedded terminal at bottom (when tabs exist).
+
+### AgentListView row
+- `StatusDotView` + project name (`PulseFont.body`) + status/action sub-line + source icon + Watching tag + approval triangle.
+- Tap → opens terminal for agent; if `.needsApproval`, also opens `ApprovalDetailView` as `.sheet`.
+
+### ApprovalDetailView (sheet)
+Full-window modal opened from the Dashboard's agent list. Wraps content in `.glassPanel(.nested)`. Same keyboard nav + VoiceOver labels as `CompactApprovalCard`.
+- Header in `PulseFont.h1` + amber dot with `.breathing()` + "Approval Required" sub-label in `PulseColor.approval`.
+- Command preview block with bash-syntax highlighter (`highlighted()`) using tool-palette orange for bash keywords and `PulseColor.streaming` for paths.
+- File path pill in `PulseColor.streaming`.
+- Action buttons: default `.pulse(.primary)`, others `.pulse(.secondary)`, dismiss `.pulse(.ghost)`.
+- Hint line: "Sends your choice directly to the terminal. ↑/↓ to focus, Enter to send, Esc to dismiss."
+
+### RecentSessionsView / RecentSessionRow
+Collapsible "Recientes (N)" section. Glass-3 row backgrounds. Mint `play.circle.fill` to reopen terminal in that project.
 
 ## Terminal Window (TerminalWindowView.swift)
 
-Full terminal window layout:
+`⇧⌘T`. 800×500 default, resizable.
 
-### No Sessions
-- Placeholder: "No Terminal Sessions"
-- Button: New Terminal (⌘T)
+### No tabs (empty state)
+- Optional recent-sessions list at top (glass-3 row backgrounds, max 220pt).
+- Center: 52pt `terminal` SF Symbol in `PulseColor.text4`, `"No Terminal Sessions"` in `PulseFont.display`, subtitle in `PulseFont.body`.
+- "New Terminal" `PulseButton(.primary)` with `⌘T` shortcut.
 
-### With Sessions
-- TerminalTabBar (top)
-- Divider
-- NativeTerminalView (black background, fills rest)
+### With tabs
+- `TerminalTabBar` across the top — tab text in `PulseFont.meta` (JetBrains Mono). Active tab: `PulseColor.glass3` fill + 2px `PulseColor.streaming` underline. Hover wash on inactive. Status dot per tab using `StatusDotView` palette. `+` button on the right.
+- `NativeTerminalView(launcher:)` filling the rest with `.id(activeId)` so SwiftUI creates a fresh NSView per tab (see [[006-terminallauncher-owns-nsview]]).
 
-## Terminal UI (TerminalTabBar.swift, TerminalView.swift)
-
-### Tab Bar
-- Horizontal scroll of TerminalTabButton(s)
-- "+" button for new terminal
-- Height: 38pt
-- Material: ultraThin
-
-### Tab Button
-- Agent/shell icon (dot if has status, terminal icon if standalone)
-- Display name
-- X close button
-- Active tab: blue highlight + border
-- Inactive: faded
-
-### Native Terminal (NativeTerminalView)
-- NSViewRepresentable wrapping SwiftTerm's LocalProcessTerminalView (now `PulseProcessTerminalView` subclass — see [[009-pulse-process-terminal-view]])
-- Coordinator implements TerminalViewDelegate and LocalProcessTerminalViewDelegate
-- Handles resize, clipboard, process termination
-- Black background (Color.black)
-- **Does not create the NSView itself** — calls `launcher.makeOrReuseView(processDelegate:)` so the `TerminalLauncher` owns the view across SwiftUI rebuilds. See [[006-terminallauncher-owns-nsview]] for the lifecycle rationale.
-- Rendered with `.id(activeTerminalTabId)` in `TerminalWindowView` so each tab gets the right NSView reattached on switch.
-
-### Terminal launch cwd resolution
-`openTerminal(for:in:)` and `openTerminalForRecentSession(_:)` both launch in the project's **real cwd** (e.g. `/Users/leo/Documents/cody/agent-monitor`), not the `~/.claude/projects/<encoded>` storage dir. The cwd is read from the JSONL transcript via `readSessionCwd(from:)`. Required so `claude --resume <id>` works in the launched terminal — see [[005-claude-resume-real-cwd]].
-
-## Floating Overlay (FloatingWindowManager.swift, FloatingAgentView.swift)
-
-Always-on-top compact HUD (280pt wide):
-
-### Header
-- Icon: waveform.path.ecg
-- Title: "Agent Pulse"
-- Terminal button: Open main window
-
-### Content Areas (with transitions)
-
-**No Access**: OnboardingView (detailed below)
-
-**Empty**: "No Agents" + moon icon
-
-**Approval Active**: CompactApprovalCard (inline, replaces list)
-- Agent name + red dot
-- Tool badge (Bash, Edit, etc.) + one-liner description
-- Code preview (if Bash) or file pill (if Edit/Write/Read)
-- Approve + Dismiss buttons OR dynamic numbered-option buttons (post commit `6b37104`)
-
-**Normal**: Scrollable agent list
-- AgentOverlayRow per agent
-- Tappable (opens terminal or shows approval)
-
-**Test Mode**: Blue "TEST MODE" indicator
-
-### Visual *(current — superseded by ADR 010 glass system)*
-- Vibrancy effect (underWindowBackground material)
-- Rounded corners (12pt)
-- Shadow (12pt blur)
-- 280×240 nominal (auto-size with content)
-- Top-right corner of main screen
-
-## Overlay Rows (AgentOverlayRow)
-
-Compact single-line display:
-- Pulsing status dot (7pt)
-- Agent name (truncated)
-- Status/action text (right-aligned)
-  - If approval: orange exclamation
-  - If active: action text (truncated)
-  - Else: status name
-
-## Approval Details (ApprovalDetailView.swift)
-
-Full-screen modal sheet showing:
-
-### Header
-- Red dot + agent name
-- X dismiss button
-
-### Tool Details
-- Tool icon + name badge (orange)
-- Description (3 lines max)
-
-### Preview
-**For Bash/commands**:
-- "Command Preview" label
-- Code in monospace (8pt), green highlight
-- Max height: 120pt
-
-**For Edit/Write/Read**:
-- File path pill (green background)
-- Monospaced font, truncate middle
-
-### Buttons
-- Approve (green, checkmark icon) — when fallback JSONL approval
-- **Dynamic numbered-option buttons** (post commit `6b37104`) — when `ApprovalSource == .ownedTerminal`
-- Dismiss (secondary)
-
-### Footer
-- Helper text: "Approve writes a flag file that Claude Code Hooks can read."
-
-## Compact Approval Card (FloatingPanel context)
-
-Inline version fitting 280pt width:
-
-### Row 1
-- Red dot + agent name (12pt bold)
-- X dismiss button
-
-### Row 2
-- Tool badge (orange, 11pt) + description (one-liner, truncated)
-
-### Row 3
-- Code preview (10pt monospace, max 54pt) OR
-- File path pill (10pt, green)
-
-### Row 4
-- Approve button (green, small)
-- Dismiss button (small)
+### NativeTerminalView
+`NSViewRepresentable` wrapping `PulseProcessTerminalView` (subclass of `LocalProcessTerminalView` — see [[009-pulse-process-terminal-view]]). Black background — keep opaque, the terminal needs contrast for code.
 
 ## Onboarding (OnboardingView.swift)
 
-Shown in floating overlay when no access granted:
+Shown inside the floating widget when `~/.claude` access hasn't been granted.
 
-### Content
-- Icon: waveform.path.ecg (large, blue)
-- Title: "Agent Pulse"
-- Subtitle: "Monitor your Claude Code agents in real time."
-- Feature list:
-  - 👁 "Live agent activity"
-  - 🔔 "Approval alerts"
-  - 🔒 "All data stays local"
-- Target folder display: `~/.claude` (monospaced pill)
-- Error (if missing): Orange warning "~/.claude not found. Install Claude Code first."
-- Button: "Grant Access" (green, disabled if missing)
-- Secondary: "Choose a different folder…" (plain text)
+- Hero `waveform.path.ecg` icon in `PulseColor.streaming`, `.breathing()`.
+- Title `PulseFont.h1`. Subtitle `PulseFont.small` / `text3`.
+- Three feature rows (eye, bell.badge, lock.shield) with mint icons.
+- Folder pill: `PulseFont.code` on `PulseColor.glass2`.
+- "~/.claude not found" warning in `PulseColor.approval` (warm urgency).
+- "Grant Access" → `PulseButton(.primary)`. "Choose a different folder…" → `PulseButton(.ghost)`.
 
-## Menu Bar Menu (MenuBarMenuView)
+## Menu Bar Menu (MenuBarMenuView in Agent_PulseApp.swift)
 
-Dropdown from menu bar icon:
+Dropdown from the menu bar icon. macOS Menu API — limited custom styling.
 
-### Content
-- Active agents count (if > 0)
-- Approval count in orange (if > 0)
-- Divider
-- "Open Terminal Window" button
-- "Show/Hide Monitor Overlay" toggle
-- Divider
-- "Quit Agent Pulse" button
+- Summary line (active count, approval count). Approval label in `PulseColor.approval`.
+- `Divider`.
+- "Open Dashboard" (`⌘D`).
+- "Open Terminal Window".
+- "Show / Hide Monitor Overlay" toggle.
+- "Quit Agent Pulse".
 
-### Colors
-- Orange if approvals needed
-- Blue if agents active
-- Secondary text if empty
+## Theme infrastructure
 
----
+See [[design-system]] for the token catalog, `Color.adaptive(light:dark:)`, `Color.oklch(...)` helper, and the four custom ViewModifiers + one ButtonStyle that compose every visible surface.
 
-# Planned Redesign Target (per [[010-ui-redesign-glass-tokens]])
-
-The redesign is layout-stable: every surface above keeps its structure, layout, and behavior. What changes is the visual language. The target end-state per surface:
-
-## Theme/ (NEW directory — Phase 1)
-
-- `PulseTheme.swift` — `PulseColor`, `PulseSpacing`, `PulseRadius`, `PulseFont`, `PulseMotion` enums
-- `Color+OKLCH.swift` — OKLCH conversion helpers
-- `GlassPanel.swift` — `.glassPanel(level:)` ViewModifier (level 1/2/3)
-- `BreathingPulse.swift` — `.breathing()` ViewModifier (2.6s)
-- `PulseRing.swift` — expanding-halo overlay used by `needsApproval` dot
-- `PulseButton.swift` — primary / secondary / ghost button styles
-
-## StatusDotView (refactored — Phase 2)
-- Color mapping: `.idle → PulseColor.idle`, `.active → .streaming`, `.needsApproval → .approval`
-- Pulse: `.idle` no pulse, `.active` `.breathing()`, `.needsApproval` `.breathing() + PulseRing`
-- Sizes still from `Constants.UI`
-
-## FloatingWindowManager / FloatingAgentView (Phase 3)
-- Background: `.glassPanel(level: .primary)` (replaces `underWindowBackground` material)
-- Border color: amber half-opacity when an approval is selected (replaces red)
-- Inner panels (header, approval card, agent rows): `.glassPanel(level: .nested)` or `.glassPanel(level: .hoverWash)` on hover
-- 8+ agent layout: switch from single-column list to 2-column auto-fit
-- Idle state of widget itself: subtle `.breathing()` on accent border
-
-## Approval Card (CompactApprovalCard + ApprovalDetailView) (Phase 4)
-- Container: nested glass
-- Question line: `PulseFont.h1`
-- Option buttons: `PulseButton(.primary)` for default option (marked `❯`), `PulseButton(.secondary)` for others
-- Multi-line option descriptions: render in `PulseFont.small`, secondary text color
-- Keyboard nav: ↑/↓ to focus, Enter to send, Esc to dismiss
-- Container border tint: amber
-
-## ContentView main window (Phase 5)
-- 3-column NSSplitView layout: sessions sidebar / terminal / activity timeline
-- Sidebar: glass-1 background, grouped by project
-- Tab bar: paths in `PulseFont.meta` (mono), active tab uses streaming-mint underline
-- Empty / no-permission / setup states share the OnboardingView visual treatment
-
-## Light mode + a11y (Phase 6)
-- Light mode: invert glass-1/2/3 to light bases, keep OKLCH accents at L=0.45 instead of 0.78 (perceptually equivalent dark-on-light)
-- Respect `accessibilityReduceMotion`: disable `.breathing()` and PulseRing, keep only the color change
-- Respect `accessibilityReduceTransparency`: replace glass panels with solid `PulseColor.surface`
+## Decisions referenced
+- [[005-claude-resume-real-cwd]] — terminal launch cwd resolution
+- [[006-terminallauncher-owns-nsview]] — TerminalLauncher owns the NSView for its lifetime
+- [[007-approval-flow-incomplete]] — now resolved (commit `6b37104`)
+- [[008-buffer-driven-status]] — live-state machine driving status changes
+- [[009-pulse-process-terminal-view]] — SwiftTerm callback subclass
+- [[010-ui-redesign-glass-tokens]] — design system (implemented, see commits)

@@ -1,6 +1,6 @@
 ---
 module: capabilities
-updated: 2026-05-22
+updated: 2026-05-23
 files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 ---
 
@@ -28,66 +28,56 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Extracts tool name, input (command, file path, etc.)
 - Generates human-readable descriptions per tool type
 
-### Agent State Machine
+### Agent State Machine (JSONL layer)
 - **Idle**: No active tools for 5+ seconds
 - **Active**: Tool use detected, waiting for result
 - **Needs Approval**: Tool running without approval for 5+ seconds
 - Transitions tracked in real-time via timer events
 
-### Approval Workflow
-- Detects approval-required tools (Bash, Edit, Write, etc.)
-- Waits 5 seconds before escalating (gives agent time)
-- Displays approval detail with command/file preview
-- User approves → flag file written
-- Hooks read flag, approve tool, continue agent
-- Auto-dismissable via UI
+### Live Terminal State Machine (buffer-driven, see [[008-buffer-driven-status]])
+- `LiveTerminalState`: `.startup → .streaming → .quiet → .needsApproval`
+- Driven by SwiftTerm `rangeChanged` / `bell` callbacks via `PulseProcessTerminalView` subclass ([[009-pulse-process-terminal-view]])
+- `TerminalPromptDetector` parses the last 60 buffer lines for footer-anchored numbered-option prompts (works for both Claude Code permission prompts and `AskUserQuestion` shapes)
+- Bridges to JSONL-layer status via `observeLiveState` in `ClaudeLogMonitor`
+
+### Approval Workflow (shipped 2026-05-23, commit `6b37104`)
+- Format-agnostic detection: any prompt ending in `?` with ≥2 numbered options and an `Esc to cancel` footer is recognized
+- Options surfaced as dynamic buttons in the widget — default option (marked `❯`) styled prominently
+- Click an option → `launcher.send(text: "\(id)\n")` writes the keystroke directly into the PTY
+- Keyboard navigation: ↑/↓ cycles focus, Enter sends, Esc dismisses
+- Legacy `approveAgent()` still writes `/tmp/claude-agent-monitor/approve.flag` as a fallback for non-owned terminals (read by `approve_hook.sh` Claude Code hook)
 
 ## User Interface
 
-### Main Terminal Window
-- Tabbed terminal emulator (via SwiftTerm)
-- Multiple shell sessions (agent-tied or standalone)
-- Full xterm-256color support
-- Keyboard shortcuts: ⌘T (new), ⇧⌘T (focus)
-- Resizable, ~800×500 default
+> Holistic redesign shipped 2026-05-23 per [[010-ui-redesign-glass-tokens]] — see [[design-system]] for tokens and [[ui-views]] for surface-by-surface detail.
 
-### Floating Monitor Overlay
-- Always-on-top HUD (280pt wide, 240pt base height)
-- Can be pinned/unpinned from main window
-- Shows compact agent list or approval card
-- Auto-hides when main window loses focus (optional)
-- Position remembered via macOS window frame saver
-- Vibrancy effect (native macOS aesthetic)
+### Surfaces
+- **Floating widget** (`FloatingAgentView`) — always-on-top, 280pt, `.glassPanel(.primary)` with hairline border that turns amber when an approval is showing.
+- **Dashboard window** (`ContentView`, `⌘D`) — full agent list + recent sessions + optional embedded terminal, 480×640 default, resizable.
+- **Terminal window** (`TerminalWindowView`, `⇧⌘T`) — tabbed SwiftTerm with mint-underlined active tab.
+- **Menu bar dropdown** (`MenuBarMenuView`) — summary counts + open-dashboard / open-terminal / show-overlay / quit.
+- **Onboarding** (`OnboardingView`) — rendered inside the floating widget when `~/.claude` access hasn't been granted.
 
-### Agent List View
-- Live-updating list sorted by most recent activity
-- Pulsing status indicators (color-coded)
-- Current action text (e.g., "Running: npm install")
-- Tap to open terminal for agent
-- Filter toggle: show active only (non-idle)
+### Status semantics
+- Mint (`PulseColor.streaming`) = active agent
+- Slate (`PulseColor.idle`) = registered but idle
+- **Amber (`PulseColor.approval`) = needs decision** — replaces the pre-redesign red, freeing red for actual errors
+- Red (`PulseColor.error`) = error states only (used sparingly)
+- All accents are OKLCH siblings at L≈0.78 / C≈0.14–0.16 — they read as peers, not warring intensities
 
-### Recent Sessions Section (added 2026-05-22)
-- Collapsible "Recientes (N)" header below the active agents list
-- Chevron toggle for expand/collapse (expanded by default)
-- Each row shows: clock icon + project name + relative time (e.g. "hace 2h") + source icon + blue play button
-- Play button opens a new standalone terminal tab in that project's directory via `openTerminalForRecentSession`
-- Excludes sessions that already have an open tab (uses path normalization to handle /tmp ↔ /private/tmp symlinks)
-- Lets users quickly re-enter projects without grant-access flow each time
-
-### Approval Detail
-- Full-screen modal with approval context
-- Tool icon + name + description
-- Command preview (bash code, monospaced)
-- File path display (for edit/write operations)
-- Approve/Dismiss buttons
-- Helper text explaining flag file mechanism
+### Approval card (both compact and full-window)
+- Glass panel container (nested), question line in `PulseFont.h1`, tool badge tinted amber
+- Command preview block: `PulseFont.code` (JetBrains Mono) on `PulseColor.glass2`
+- Dynamic option buttons: `.pulse(.primary)` for default, `.pulse(.secondary)` for others
+- ≤2 options → horizontal layout; 3+ → vertical with `lineLimit(3)`
+- Full keyboard navigation (↑/↓/Enter/Esc) with VoiceOver labels per option
+- Bash-syntax highlighter in `ApprovalDetailView` colors paths mint, bash keywords tool-palette-orange
 
 ### Menu Bar Status Icon
-- Reflects highest-priority agent status
-- Red (exclamation.circle.fill) = approval needed
-- Green (waveform.path.ecg) = agents active
-- Blue (waveform.path) = idle
-- Click → menu with agent count, toggles, quit
+- `exclamationmark.circle.fill` — any agent `.needsApproval`
+- `waveform.path.ecg` — any agent `.active`
+- `waveform.path` — idle / no agents
+- (Tints follow system menu bar, not PulseColor)
 
 ### Terminal Emulation
 - Launch shell in user-selected directory
@@ -146,11 +136,11 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Handles large files (8KB warm-start for efficiency)
 - Robust JSONL parsing: empty lines and malformed JSON skipped silently (degraded to debug logs)
 
-### Approval Flag File
-- Writes `/tmp/claude-agent-monitor/approve.flag` on approval
+### Approval Flag File (legacy fallback)
+- Writes `/tmp/claude-agent-monitor/approve.flag` on `approveAgent()` call
 - Ephemeral storage (cleared on reboot)
-- Claude Code hooks read and clear file
-- No permanent side effects
+- `Resources/approve_hook.sh` registered as a Claude Code `preToolUse` hook reads and clears the file
+- Primary approval path is now PTY-direct (see Approval Workflow above); this remains as a fallback for non-owned terminals
 
 ### Simulator Temp Directories
 - Creates isolated `/tmp/ClaudeSimulator-UUID/projects/TestAgent/` structure
@@ -161,11 +151,11 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 ## Audio & Visual Feedback
 
 ### Animations
-- Status dot pulse: 1.0s normal, 0.6s urgent (approval)
-- Halo glow effect around pulsing dots
-- Transition animations for approval card (slide up + fade)
-- Smooth tab switching in terminal
-- Recent Sessions section expand/collapse with easeInOut(0.2s)
+- **Breathing pulse** (`.breathing()` modifier): 2.6s, opacity 0.55→1.0, scale 0.96→1.04 — applied to streaming/approval status dots, onboarding hero icon, widget header waveform when any agent is active. The connective visual tissue of the design.
+- **Pulse ring** (`PulseRing` view): expanding halo overlay (0.6→2.4 scale, 0.55→0 opacity) under status dots when `.needsApproval`.
+- Approval card insert: `.move(edge: .bottom).combined(with: .opacity)` driven by `PulseMotion.snap`.
+- Recent Sessions section expand/collapse via `PulseMotion.ease`.
+- All animations respect `accessibilityReduceMotion` (no-op when on).
 
 ### Sound Notifications
 - "Glass" sound on agent completion (success signal)
@@ -173,10 +163,20 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Optional in system settings (user control)
 
 ### Visual Indicators
-- Color-coded status (green/blue/red)
-- Icon badges (orange exclamation for approval)
+- Status color encoded via OKLCH sibling palette (mint streaming / amber approval / slate idle) — see [[design-system]] for full token catalog
+- Amber `exclamationmark.triangle.fill` for approval-needed (replaces pre-redesign orange)
 - Text truncation with ellipsis (long names)
-- Monospaced fonts for code/paths (readability)
+- **Inter** for UI / display, **JetBrains Mono** for code / paths / meta — bundled as variable TTFs in `Resources/Fonts/` and registered at app launch via `FontRegistrar`
+
+### Light mode
+- Adaptive text + glass + hairlines via `Color.adaptive(light:dark:)` resolved through `NSColor` dynamic provider
+- State accents (mint / amber / slate / etc.) stay dark-mode-tuned in both modes — saturated signals pop on either background
+
+### Accessibility
+- `accessibilityReduceMotion` honored by all breathing / pulse / state-transition animations
+- `accessibilityReduceTransparency` honored by `.glassPanel` (falls back to opaque `windowBackgroundColor`)
+- Approval option buttons carry `.accessibilityLabel("Option N: <label>. Default selection.")` + `.accessibilityHint("Press Enter to send this choice to the terminal")` + `.accessibilityAddTraits(.isButton)`
+- `accessibilityIncreaseContrast` not yet wired
 
 ## Network & External
 
@@ -200,13 +200,14 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Active monitoring: ~2-5% (depends on log volume)
 - Recent sessions scan: ~1% per 5s tick (enumerator on ~/.claude/projects/)
 - Test mode 4.0x: ~10-15% (aggressive parsing)
-- Animations run on 60 FPS CADisplayLink (macOS default)
+- Breathing animations are GPU-side (Core Animation), negligible CPU impact
 
 ### Memory
 - Baseline: ~50-80 MB (SwiftUI + views)
 - Per agent: ~1-5 MB (depends on log size)
 - Typical session (5 agents): ~150 MB
 - Scales linearly with agent count
+- Bundled variable fonts: ~1.2 MB total in bundle
 
 ### Disk I/O
 - 1 scan per second (1 syscall per file)
@@ -218,13 +219,14 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 ## Limitations & Future
 
 ### Current Limitations
-- macOS only (SwiftUI + NSView)
+- macOS only (SwiftUI + NSView, requires Tahoe-era materials)
 - Single machine (no remote agent monitoring)
 - In-memory state (lost on app restart)
 - No persistent log storage
 - Bash syntax highlighting is basic
 - Terminal is local shell only (no SSH support)
 - Recent Sessions list limited to 10 entries (no pagination/search)
+- Light mode accents not yet tuned (kept at dark-mode L=0.78; may need L≈0.55 variants if light mode becomes primary)
 
 ### Planned Enhancements
 - Persistence layer for historical agent logs
@@ -234,3 +236,4 @@ files: ["Agent Monitor/Agent Pulse/**/*.swift"]
 - Plugin system for tool handlers
 - Export agent activity reports
 - Recent Sessions: search/filter, pagination, pinned favorites
+- Phase 5b — 3-column NSSplitView on TerminalWindowView (sessions sidebar / terminal / activity timeline) — requires adding an event log to `ClaudeLogMonitor`
