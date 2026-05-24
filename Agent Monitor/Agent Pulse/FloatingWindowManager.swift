@@ -227,164 +227,195 @@ struct CompactApprovalCard: View {
     let onSelectOption: ((ApprovalOption) -> Void)?
     let onDismiss: () -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    @FocusState private var focusedOptionId: String?
 
-            // Row 1: agent name + dismiss
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(Color.red)
-                    .frame(width: 6, height: 6)
-                Text(agent.projectName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .foregroundColor(.primary)
-                Spacer()
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
+    private var options: [ApprovalOption] { agent.primaryApproval?.options ?? [] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PulseSpacing.s3) {
+            header
 
             if let approval = agent.primaryApproval {
-                // Row 2: tool badge + one-line description
-                HStack(spacing: 5) {
-                    Image(systemName: toolIcon(approval.toolName))
-                        .font(.system(size: 10))
-                        .foregroundColor(.orange)
-                    Text(approval.toolName)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.orange)
-                    Text("·")
-                        .foregroundColor(.secondary)
-                        .font(.system(size: 11))
-                    Text(approval.description)
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                // Row 3: compact code preview (only for Bash / commands)
+                toolRow(approval)
                 if let command = approval.commandPreview {
-                    ScrollView(.vertical) {
-                        Text(command)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(.green.opacity(0.9))
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 54)
-                    .background(Color.black.opacity(0.35))
-                    .cornerRadius(6)
+                    commandPreview(command)
                 } else if let path = approval.filePath {
-                    // File path pill for Edit/Write/Read
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 9))
-                            .foregroundColor(.green)
-                        Text(path)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(.green)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(Color.green.opacity(0.08))
-                    .cornerRadius(5)
+                    filePathPill(path)
                 }
             }
 
-            // Row 4: action buttons
-            if let options = agent.primaryApproval?.options, !options.isEmpty {
-                if options.count <= 2 {
-                    HStack(spacing: 6) {
-                        ForEach(options) { option in
-                            if option.isDefault {
-                                Button {
-                                    onSelectOption?(option)
-                                } label: {
-                                    Text("\(option.id). \(option.label)")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.green)
-                                .controlSize(.small)
-                            } else {
-                                Button {
-                                    onSelectOption?(option)
-                                } label: {
-                                    Text("\(option.id). \(option.label)")
-                                        .font(.system(size: 11, weight: .regular))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                } else {
-                    VStack(spacing: 6) {
-                        ForEach(options) { option in
-                            if option.isDefault {
-                                Button {
-                                    onSelectOption?(option)
-                                } label: {
-                                    Text("\(option.id). \(option.label)")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.green)
-                                .controlSize(.small)
-                            } else {
-                                Button {
-                                    onSelectOption?(option)
-                                } label: {
-                                    Text("\(option.id). \(option.label)")
-                                        .font(.system(size: 11, weight: .regular))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-            } else {
-                HStack(spacing: 8) {
-                    Button(action: onApprove) {
-                        Label("Approve", systemImage: "checkmark.circle.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .controlSize(.small)
+            actionRow
+        }
+        .padding(PulseSpacing.s3)
+        .frame(maxWidth: .infinity)
+        .focusable(true)
+        .onAppear {
+            focusedOptionId = options.first(where: { $0.isDefault })?.id ?? options.first?.id
+        }
+        .onKeyPress(.upArrow) { cycleFocus(by: -1) }
+        .onKeyPress(.downArrow) { cycleFocus(by: 1) }
+        .onKeyPress(.return) { invokeFocused() }
+        .onKeyPress(.escape) { onDismiss(); return .handled }
+    }
 
-                    Button("Dismiss", action: onDismiss)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+    // MARK: - Rows
+
+    private var header: some View {
+        HStack(spacing: PulseSpacing.s2) {
+            Circle()
+                .fill(PulseColor.approval)
+                .frame(width: 6, height: 6)
+                .breathing()
+            Text(agent.projectName)
+                .font(PulseFont.h2)
+                .foregroundStyle(PulseColor.text)
+                .lineLimit(1)
+            Spacer()
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(PulseColor.text3)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func toolRow(_ approval: PendingApproval) -> some View {
+        HStack(spacing: PulseSpacing.s1) {
+            Image(systemName: toolIcon(approval.toolName))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(PulseColor.approval)
+            Text(approval.toolName)
+                .font(PulseFont.small)
+                .foregroundStyle(PulseColor.approval)
+            Text("·")
+                .font(PulseFont.small)
+                .foregroundStyle(PulseColor.text3)
+            Text(approval.description)
+                .font(PulseFont.small)
+                .foregroundStyle(PulseColor.text2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+    }
+
+    private func commandPreview(_ command: String) -> some View {
+        ScrollView(.vertical) {
+            Text(command)
+                .font(PulseFont.code)
+                .foregroundStyle(PulseColor.text)
+                .padding(PulseSpacing.s2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 54)
+        .background(PulseColor.glass2)
+        .cornerRadius(PulseRadius.sm)
+    }
+
+    private func filePathPill(_ path: String) -> some View {
+        HStack(spacing: PulseSpacing.s1) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 9))
+                .foregroundStyle(PulseColor.streaming)
+            Text(path)
+                .font(PulseFont.code)
+                .foregroundStyle(PulseColor.streaming)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, PulseSpacing.s2)
+        .padding(.vertical, PulseSpacing.s1)
+        .background(PulseColor.streaming.opacity(0.1))
+        .cornerRadius(PulseRadius.sm)
+    }
+
+    @ViewBuilder
+    private var actionRow: some View {
+        if !options.isEmpty {
+            optionButtons
+        } else {
+            HStack(spacing: PulseSpacing.s2) {
+                Button(action: onApprove) {
+                    Label("Approve", systemImage: "checkmark.circle.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.pulse(.primary))
+
+                Button("Dismiss", action: onDismiss)
+                    .buttonStyle(.pulse(.ghost))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var optionButtons: some View {
+        if options.count <= 2 {
+            HStack(spacing: PulseSpacing.s2) {
+                ForEach(options) { option in
+                    optionButton(option, compact: true)
+                }
+            }
+        } else {
+            VStack(spacing: PulseSpacing.s2) {
+                ForEach(options) { option in
+                    optionButton(option, compact: false)
                 }
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity)
+    }
+
+    private func optionButton(_ option: ApprovalOption, compact: Bool) -> some View {
+        Button {
+            onSelectOption?(option)
+        } label: {
+            HStack(alignment: .top, spacing: PulseSpacing.s1) {
+                Text("\(option.id).")
+                    .font(PulseFont.small)
+                    .fontWeight(option.isDefault ? .semibold : .regular)
+                Text(option.label)
+                    .font(PulseFont.small)
+                    .fontWeight(option.isDefault ? .semibold : .regular)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(compact ? 2 : 3)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.pulse(option.isDefault ? .primary : .secondary))
+        .focused($focusedOptionId, equals: option.id)
+    }
+
+    // MARK: - Keyboard handlers
+
+    private func cycleFocus(by delta: Int) -> KeyPress.Result {
+        guard !options.isEmpty else { return .ignored }
+        let ids = options.map(\.id)
+        let cur = focusedOptionId.flatMap { ids.firstIndex(of: $0) } ?? 0
+        focusedOptionId = ids[(cur + delta + ids.count) % ids.count]
+        return .handled
+    }
+
+    private func invokeFocused() -> KeyPress.Result {
+        if let id = focusedOptionId, let option = options.first(where: { $0.id == id }) {
+            onSelectOption?(option)
+            return .handled
+        }
+        if options.isEmpty {
+            onApprove()
+            return .handled
+        }
+        return .ignored
     }
 
     private func toolIcon(_ name: String) -> String {
         switch name {
-        case "Bash":   return "terminal"
-        case "Edit":   return "pencil"
-        case "Write":  return "doc.badge.plus"
-        case "Read":   return "doc.text"
-        case "Glob", "Grep": return "magnifyingglass"
+        case "Bash":                  return "terminal"
+        case "Edit":                  return "pencil"
+        case "Write":                 return "doc.badge.plus"
+        case "Read":                  return "doc.text"
+        case "Glob", "Grep":          return "magnifyingglass"
         case "WebFetch", "WebSearch": return "globe"
-        default:       return "wrench"
+        default:                      return "wrench"
         }
     }
 }
