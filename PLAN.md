@@ -10,18 +10,21 @@ Implements the design system in [[010-ui-redesign-glass-tokens]] across all surf
 
 ## Status (2026-05-23)
 
-Approval flow end-to-end is **shipped** (commit `6b37104`). The previous PLAN.md tracked that work; it's now complete. This document is the active plan.
+Approval flow end-to-end is **shipped** (commit `6b37104`). The previous PLAN.md tracked that work; it's now complete.
 
-| Phase | Status | Task # | Output |
+The holistic UI redesign below is **shipped** as of 2026-05-23 — all six phases that affect visible surfaces.
+
+| Phase | Status | Task # | Commit |
 |---|---|---|---|
-| 1 — Foundations (tokens + primitives) | ⏳ Pending | #13 | `Theme/` directory, zero visible changes |
-| 2 — Refactor shared components | ⏳ Pending | #14 | StatusDotView/ToolIconView/CommandPreviewView on tokens, PulseButton |
-| 3 — Floating widget | ⏳ Pending | #15 | Glass panel, amber border, breathing dots |
-| 4 — Approval card | ⏳ Pending | #16 | Nested glass, dynamic option buttons, keyboard nav |
-| 5 — Main app window | ⏳ Pending | #17 | 3-column layout, mono tab bar, empty states |
-| 6 — Polish (light mode, motion, a11y) | ⏳ Pending | #18 | Light mode adaptation, reduceMotion/reduceTransparency |
+| 1 — Foundations (tokens + primitives) | ✅ Done | #13 | `031c000` + `dcb22ec` |
+| 2 — Refactor shared components | ✅ Done | #14 | `bca5212` |
+| 3 — Floating widget | ✅ Done | #15 | `682f288` |
+| 4 — Approval card | ✅ Done | #16 | `4a79489` |
+| 5a — Main window token migration | ✅ Done | #17 | `7f9881a` |
+| 5b — 3-column NSSplitView + ActivityTimelineView | ⏳ Deferred | — | — |
+| 6 — Polish (light mode, motion, a11y) | ✅ Done | #18 | `591736f` |
 
-Phases 3, 4, 5 are independent and can land in any order (or in parallel) once Phase 2 is done. Phase 6 closes the work.
+Phase 5b was split out as a separately-scoped rearchitecture — the original plan recommended a 3-column main window with an activity timeline, but that's additive (not load-bearing for the visual identity shift) and is better landed as its own body of work when requested.
 
 ---
 
