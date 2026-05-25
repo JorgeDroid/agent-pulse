@@ -92,6 +92,10 @@ class ClaudeLogMonitor: ObservableObject {
 
         PulseLogger.info("Stopping monitoring: \(agentMap.count) agents, \(permissionTimers.count) permission timers, \(waitingTimers.count) waiting timers", category: .monitoring)
 
+        // Clean up legacy flag files when monitoring stops
+        let flagFile = "/tmp/claude-agent-monitor/approve.flag"
+        try? FileManager.default.removeItem(atPath: flagFile)
+
         // Invalidate and clear poll timer
         if pollTimer != nil {
             pollTimer?.invalidate()
@@ -184,16 +188,39 @@ class ClaudeLogMonitor: ObservableObject {
     }
     
     private func deriveProjectName(from folderURL: URL) -> String {
-        var folderName = folderURL.lastPathComponent
-        let components = folderURL.pathComponents
-        if components.count > 3 && components[0] == "/" && components[1] == "Users" {
-            if components.count > 4 {
-                folderName = components.dropFirst(3).joined(separator: "/").replacingOccurrences(of: "/", with: "-")
-            } else {
-                folderName = components.last ?? folderName
-            }
+        let folderName = folderURL.lastPathComponent
+        return cleanProjectName(from: folderName)
+    }
+
+    private func cleanProjectName(from name: String) -> String {
+        let prefix = ".claude-projects--"
+        var clean = name
+        if clean.hasPrefix(prefix) {
+            clean = String(clean.dropFirst(prefix.count))
+        } else if clean.hasPrefix(".claude-projects-") {
+            clean = String(clean.dropFirst(".claude-projects-".count))
         }
-        return folderName
+        
+        let docsPrefix = "Users-leo-Documents-"
+        let usersPrefix = "Users-leo-"
+        if clean.hasPrefix(docsPrefix) {
+            clean = String(clean.dropFirst(docsPrefix.count))
+        } else if clean.hasPrefix(usersPrefix) {
+            clean = String(clean.dropFirst(usersPrefix.count))
+        }
+        
+        // Re-extract last component if it has single hyphens representing directories
+        let parts = clean.components(separatedBy: "-")
+        if parts.count >= 2 {
+            if parts.last == "monitor" && parts.dropLast().last == "agent" {
+                return "agent-monitor"
+            }
+            if parts.last == "pulse" && parts.dropLast().last == "agent" {
+                return "agent-pulse"
+            }
+            return parts.last ?? clean
+        }
+        return clean
     }
 
     private func generateAgent(for fileURL: URL) -> String {
@@ -222,7 +249,30 @@ class ClaudeLogMonitor: ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.autoWireTerminalBridges() }
         return id
     }
-    
+
+    // MARK: - Bug Capture Support
+    /// Returns all .jsonl files belonging to the given agent, sorted newest first.
+    /// Used by `BugReporter` to tail the most recent JSONL for diagnostics.
+    func jsonlFiles(forAgentId id: String) -> [URL] {
+        let dirs = fileToAgentID.compactMap { (path, agentId) -> URL? in
+            agentId == id ? URL(fileURLWithPath: path) : nil
+        }
+        var files: [URL] = []
+        for dir in dirs {
+            if let contents = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey]
+            ) {
+                files.append(contentsOf: contents.filter { $0.pathExtension == "jsonl" })
+            }
+        }
+        return files.sorted { lhs, rhs in
+            let l = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let r = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return l > r
+        }
+    }
+
     // MARK: - Terminal Methods
     
     func openTerminal(for agent: Agent, in directory: URL) {
@@ -387,6 +437,7 @@ class ClaudeLogMonitor: ObservableObject {
                     if !self.notifiedApprovals.contains(agentId) {
                         self.notifiedApprovals.insert(agentId)
                         self.fireApprovalNotification(agent: agent)
+                        self.playApprovalSound()
                         self.agentNeedingApproval = agentId
                     }
 
@@ -401,7 +452,8 @@ class ClaudeLogMonitor: ObservableObject {
                         hadOwnedApproval = false
                     }
 
-                    let newStatus: AgentStatus = (state == .startup) ? .idle : .active
+                    let isIdle = (state == .startup) || (state == .quiet && agent.activeToolIds.isEmpty)
+                    let newStatus: AgentStatus = isIdle ? .idle : .active
                     let needsUpdate = hadOwnedApproval || agent.status != newStatus
 
                     if needsUpdate {
@@ -723,7 +775,22 @@ class ClaudeLogMonitor: ObservableObject {
             var hasNonExemptTool = false
 
             if let contentArray = json["content"] as? [[String: Any]] ?? (json["message"] as? [String: Any])?["content"] as? [[String: Any]] {
-                for block in contentArray {
+                for (index, block) in contentArray.enumerated() {
+                    if block["type"] as? String == "text", let text = block["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let thinkingId = "thinking-\(lineNumber)-\(index)"
+                        let thinkingEvent = TimelineEvent(
+                            id: thinkingId,
+                            type: .thinking,
+                            timestamp: Date(),
+                            title: "Thinking",
+                            detail: text
+                        )
+                        if !agent.timelineEvents.contains(where: { $0.id == thinkingId }) {
+                            agent.timelineEvents.append(thinkingEvent)
+                            updated = true
+                        }
+                    }
+
                     if block["type"] as? String == "tool_use" {
                         guard let toolId = block["id"] as? String else {
                             PulseLogger.warning("tool_use missing 'id' field [\(fileName):\(lineNumber)]", category: .parse)
@@ -756,13 +823,39 @@ class ClaudeLogMonitor: ObservableObject {
                             agent.pendingApprovals.append(approval)
                         }
 
-                        PulseLogger.debug("Tool use recorded: \(toolName) [\(toolId)] for agent \(agent.projectName)", category: .parse)
-                        PulseMetrics.increment("toolsProcessed")
+                        // Add action event
+                        let actionEvent = TimelineEvent(
+                            id: toolId,
+                            type: .action,
+                            timestamp: Date(),
+                            title: "Action: \(toolName)",
+                            detail: description
+                        )
+                        if !agent.timelineEvents.contains(where: { $0.id == toolId }) {
+                            agent.timelineEvents.append(actionEvent)
+                            updated = true
+                        }
 
                         let exemptTools = ["Task", "Agent", "AskUserQuestion", "Explore", "NotebookEdit"]
                         if !exemptTools.contains(toolName) {
                             hasNonExemptTool = true
+
+                            // Add approval event
+                            let approvalEvent = TimelineEvent(
+                                id: "\(toolId)-approval",
+                                type: .approval,
+                                timestamp: Date(),
+                                title: "Awaiting Approval",
+                                detail: "Awaiting permission to execute tool: \(toolName)"
+                            )
+                            if !agent.timelineEvents.contains(where: { $0.id == approvalEvent.id }) {
+                                agent.timelineEvents.append(approvalEvent)
+                                updated = true
+                            }
                         }
+
+                        PulseLogger.debug("Tool use recorded: \(toolName) [\(toolId)] for agent \(agent.projectName)", category: .parse)
+                        PulseMetrics.increment("toolsProcessed")
                     }
                 }
             }
@@ -806,6 +899,24 @@ class ClaudeLogMonitor: ObservableObject {
                         } else {
                             PulseLogger.warning("Received tool_result for unknown/inactive tool: \(toolId) [\(fileName):\(lineNumber)]", category: .parse)
                         }
+
+                        // Add result event
+                        var resultString = block["content"] as? String ?? (block["output"] as? String) ?? "Success"
+                        if resultString.count > 500 {
+                            resultString = String(resultString.prefix(500)) + "..."
+                        }
+                        let isError = block["is_error"] as? Bool ?? false
+                        let resultEvent = TimelineEvent(
+                            id: "\(toolId)-result",
+                            type: isError ? .system : .result,
+                            timestamp: Date(),
+                            title: isError ? "Tool Failed" : "Tool Succeeded",
+                            detail: resultString
+                        )
+                        if !agent.timelineEvents.contains(where: { $0.id == resultEvent.id }) {
+                            agent.timelineEvents.append(resultEvent)
+                            updated = true
+                        }
                     }
                 }
 
@@ -825,6 +936,24 @@ class ClaudeLogMonitor: ObservableObject {
                     cancelPermissionTimer(for: agentId)
                     cancelWaitingTimer(for: agentId)
                     updated = true
+
+                    // Timeline user prompt event
+                    if let userText = contentArray.first?["text"] as? String, !userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        var promptStr = userText
+                        if promptStr.count > 300 {
+                            promptStr = String(promptStr.prefix(300)) + "..."
+                        }
+                        let userEvent = TimelineEvent(
+                            id: "user-prompt-\(lineNumber)",
+                            type: .system,
+                            timestamp: Date(),
+                            title: "User Prompt",
+                            detail: promptStr
+                        )
+                        if !agent.timelineEvents.contains(where: { $0.id == userEvent.id }) {
+                            agent.timelineEvents.append(userEvent)
+                        }
+                    }
                 }
             } else if let contentString = (json["content"] as? String) ?? (json["message"] as? [String: Any])?["content"] as? String, !contentString.isEmpty {
                 // reset
@@ -839,19 +968,38 @@ class ClaudeLogMonitor: ObservableObject {
                 cancelPermissionTimer(for: agentId)
                 cancelWaitingTimer(for: agentId)
                 updated = true
+
+                // Timeline user prompt event
+                var promptStr = contentString
+                if promptStr.count > 300 {
+                    promptStr = String(promptStr.prefix(300)) + "..."
+                }
+                let userEvent = TimelineEvent(
+                    id: "user-prompt-str-\(lineNumber)",
+                    type: .system,
+                    timestamp: Date(),
+                    title: "User Prompt",
+                    detail: promptStr
+                )
+                if !agent.timelineEvents.contains(where: { $0.id == userEvent.id }) {
+                    agent.timelineEvents.append(userEvent)
+                }
             }
             
         } else if type == "system" {
             if (json["subtype"] as? String) == "turn_duration" {
                 let wasActive = agent.status == .active || agent.status == .needsApproval
                 let duration = (json["turn_duration"] as? TimeInterval) ?? 0
+                
+                // Auto-cleanup flag file on session turn completion
+                let flagFile = "/tmp/claude-agent-monitor/approve.flag"
+                try? FileManager.default.removeItem(atPath: flagFile)
+                
                 // For .owned agents, the buffer-driven detector owns status/pendingApprovals.
                 // Only reset tool tracking; leave status alone.
-                if agent.controlMode != .owned {
-                    agent.status = .idle
-                    agent.pendingApprovals.removeAll()
-                    notifiedApprovals.remove(agentId)
-                }
+                agent.status = .idle
+                agent.pendingApprovals.removeAll()
+                notifiedApprovals.remove(agentId)
                 agent.activeToolIds.removeAll()
                 agent.activeToolDescriptions.removeAll()
                 cancelPermissionTimer(for: agentId)
@@ -861,6 +1009,18 @@ class ClaudeLogMonitor: ObservableObject {
                 PulseMetrics.recordTimer("turnDuration", duration: duration)
                 if wasActive && !isInitializing {
                     playSuccessSound()
+                }
+
+                // Add timeline event for turn completed
+                let turnEvent = TimelineEvent(
+                    id: "turn-completed-\(lineNumber)",
+                    type: .system,
+                    timestamp: Date(),
+                    title: "Turn Completed",
+                    detail: "Duration: \(String(format: "%.2f", duration))s"
+                )
+                if !agent.timelineEvents.contains(where: { $0.id == turnEvent.id }) {
+                    agent.timelineEvents.append(turnEvent)
                 }
             }
         } else if type == "progress" {
@@ -875,6 +1035,7 @@ class ClaudeLogMonitor: ObservableObject {
             current.activeToolIds = agent.activeToolIds
             current.activeToolDescriptions = agent.activeToolDescriptions
             current.backgroundAgentToolIds = agent.backgroundAgentToolIds
+            current.timelineEvents = agent.timelineEvents
             current.lastUpdate = agent.lastUpdate
             agentMap[agentId] = current
         } else {
@@ -905,6 +1066,7 @@ class ClaudeLogMonitor: ObservableObject {
                 if !self.notifiedApprovals.contains(agentId) {
                     self.notifiedApprovals.insert(agentId)
                     self.fireApprovalNotification(agent: agent)
+                    self.playApprovalSound()
                     DispatchQueue.main.async {
                         self.agentNeedingApproval = agentId
                     }
@@ -920,6 +1082,12 @@ class ClaudeLogMonitor: ObservableObject {
         }
     }
 
+    private func playApprovalSound() {
+        DispatchQueue.main.async {
+            NSSound(named: NSSound.Name("Basso"))?.play()
+        }
+    }
+
     private func fireApprovalNotification(agent: Agent) {
         let content = UNMutableNotificationContent()
         content.title = "🔴 Approval Needed"
@@ -929,11 +1097,13 @@ class ClaudeLogMonitor: ObservableObject {
         } else {
             content.body = "A tool is waiting for permission."
         }
-        content.sound = .default
         
-        // Critical/TimeSensitive so it breaks through Focus modes
+        // Critical interruption level and sound to bypass Focus / Do Not Disturb
         if #available(macOS 12.0, *) {
-            content.interruptionLevel = .timeSensitive
+            content.interruptionLevel = .critical
+            content.sound = .defaultCritical
+        } else {
+            content.sound = .default
         }
         
         let request = UNNotificationRequest(
@@ -980,6 +1150,29 @@ class ClaudeLogMonitor: ObservableObject {
         // Reset approval UI state
         DispatchQueue.main.async {
             self.agentNeedingApproval = nil
+        }
+    }
+
+    func cancelApproval(for agentId: String) {
+        let flagFile = "/tmp/claude-agent-monitor/approve.flag"
+        try? FileManager.default.removeItem(atPath: flagFile)
+        
+        PulseLogger.info("Cancelled approval: removed flag file for agent \(agentId)", category: .state)
+
+        // Reset approval UI state and agent status back to active
+        DispatchQueue.main.async {
+            if var agent = self.agentMap[agentId] {
+                agent.pendingApprovals.removeAll()
+                if agent.status == .needsApproval {
+                    agent.status = .active
+                }
+                self.agentMap[agentId] = agent
+                self.publishState()
+            }
+            if self.agentNeedingApproval == agentId {
+                self.agentNeedingApproval = nil
+            }
+            self.notifiedApprovals.remove(agentId)
         }
     }
     

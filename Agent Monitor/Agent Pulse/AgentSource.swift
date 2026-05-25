@@ -11,6 +11,7 @@ enum AgentSource: String, Codable {
 
         // Terminal: CLI session directories with .claude/code-sessions or ISO8601 timestamps
         if path.contains(".claude/code-sessions") ||
+           path.contains(".claude/projects") ||
            path.contains("claude-code") ||
            isISO8601Path(folderPath) {
             return .terminal

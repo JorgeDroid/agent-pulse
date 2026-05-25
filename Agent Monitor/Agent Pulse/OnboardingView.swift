@@ -7,9 +7,8 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: PulseSpacing.s4) {
             VStack(spacing: PulseSpacing.s2) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 30, weight: .light))
-                    .foregroundStyle(PulseColor.streaming)
+                AgentPulseMark(variant: .full, color: PulseColor.streaming)
+                    .frame(width: 48, height: 48)
                     .breathing()
 
                 Text("Agent Pulse")

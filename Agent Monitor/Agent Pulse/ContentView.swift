@@ -8,8 +8,22 @@ struct ContentView: View {
     @State private var selectedApprovalAgent: Agent? = nil
     @State private var showActiveOnly: Bool = false
     @State private var selectedSourceFilter: AgentSource? = nil
+    @State private var filterSystem: Bool = true
+    @State private var filterInteractions: Bool = true
 
-    var body: some View {
+    private var activeAgent: Agent? {
+        if let activeTabId = logMonitor.activeTerminalTabId,
+           let tab = logMonitor.terminalTabs.first(where: { $0.id.uuidString == activeTabId }),
+           let agentId = tab.agentId {
+            return logMonitor.agents.first(where: { $0.id == agentId })
+        }
+        if let needsApproval = logMonitor.agents.first(where: { $0.status == .needsApproval }) {
+            return needsApproval
+        }
+        return logMonitor.agents.first(where: { $0.status == .active })
+    }
+
+    private var sidebarView: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 HeaderView(
@@ -21,7 +35,9 @@ struct ContentView: View {
                     onTogglePin: togglePin,
                     showActiveOnly: $showActiveOnly,
                     playbackSpeed: simulator.playbackSpeed,
-                    onToggleSpeed: { simulator.cycleSpeed() }
+                    onToggleSpeed: { simulator.cycleSpeed() },
+                    filterSystem: $filterSystem,
+                    filterInteractions: $filterInteractions
                 )
 
                 if accessManager.hasAccess {
@@ -63,6 +79,13 @@ struct ContentView: View {
                 let filtered = logMonitor.agents
                     .filter { !showActiveOnly || $0.status != .idle }
                     .filter { selectedSourceFilter == nil || $0.source == selectedSourceFilter }
+                    .filter { agent in
+                        if agent.controlMode == .watching {
+                            return filterSystem
+                        } else {
+                            return filterInteractions
+                        }
+                    }
 
                 if filtered.isEmpty {
                     EmptyStateView()
@@ -78,27 +101,40 @@ struct ContentView: View {
                 }
                 RecentSessionsView()
             }
+        }
+        .background(PulseColor.glass1)
+    }
 
-            if !logMonitor.terminalTabs.isEmpty {
-                Divider().background(PulseColor.divider)
-                TerminalTabBar(
-                    tabs: logMonitor.terminalTabs,
-                    agents: logMonitor.agents,
-                    activeTabId: $logMonitor.activeTerminalTabId,
-                    onCloseTab: { id in logMonitor.closeTerminal(for: id) },
-                    onNewTab: { logMonitor.openNewTerminal() }
-                )
-
-                if let activeId = logMonitor.activeTerminalTabId,
-                   let launcher = logMonitor.getLauncher(for: activeId) {
-                    NativeTerminalView(launcher: launcher)
-                        .frame(height: Constants.UI.terminalPanelHeight)
-                        .background(Color.black)
+    var body: some View {
+        HSplitView {
+            sidebarView
+                .frame(minWidth: 260, idealWidth: 280, maxWidth: 350)
+            
+            TerminalWindowView(isStandalone: false)
+                .frame(minWidth: 450, idealWidth: 600, maxWidth: .infinity)
+            
+            VStack(spacing: 0) {
+                if let agent = activeAgent {
+                    ActivityTimelineView(events: agent.timelineEvents)
+                } else {
+                    VStack(spacing: PulseSpacing.s3) {
+                        Spacer()
+                        Image(systemName: "clock")
+                            .font(.system(size: 24))
+                            .foregroundStyle(PulseColor.text4)
+                        Text("No Active Session")
+                            .font(PulseFont.body)
+                            .foregroundStyle(PulseColor.text3)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(PulseColor.glass2.opacity(0.3))
                 }
             }
+            .frame(minWidth: 240, idealWidth: 280, maxWidth: 350)
         }
-        .frame(minWidth: Constants.UI.mainWindowWidth, idealWidth: 480, maxWidth: .infinity,
-               minHeight: Constants.UI.mainWindowHeightCollapsed, idealHeight: 640, maxHeight: .infinity)
+        .frame(minWidth: 960, idealWidth: 1160, maxWidth: .infinity,
+               minHeight: 600, idealHeight: 700, maxHeight: .infinity)
         .onChange(of: accessManager.monitoredFolderURL) { _, newURL in
             if !simulator.isTesting, let url = newURL {
                 logMonitor.startMonitoring(in: url)
@@ -127,6 +163,7 @@ struct ContentView: View {
                     selectedApprovalAgent = nil
                 },
                 onDismiss: {
+                    logMonitor.cancelApproval(for: agent.id)
                     selectedApprovalAgent = nil
                 }
             )
@@ -179,19 +216,58 @@ struct HeaderView: View {
     @Binding var showActiveOnly: Bool
     let playbackSpeed: Double
     let onToggleSpeed: () -> Void
+    @Binding var filterSystem: Bool
+    @Binding var filterInteractions: Bool
     @EnvironmentObject var simulator: SimulatorManager
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Agent Pulse")
-                    .font(PulseFont.h1)
-                    .foregroundStyle(PulseColor.text)
+            HStack(spacing: PulseSpacing.s3) {
+                HStack(spacing: PulseSpacing.s2) {
+                    AgentPulseMark(variant: .compact, color: PulseColor.streaming)
+                        .frame(width: 20, height: 20)
+                        .breathing()
+                    
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Agent Pulse")
+                            .font(PulseFont.h2)
+                            .fontWeight(.bold)
+                            .foregroundStyle(PulseColor.text)
+                        
+                        Text("EVERY THOUGHT, ECHOED")
+                            .font(PulseFont.meta)
+                            .foregroundStyle(PulseColor.text3)
+                            .tracking(1.0)
+                    }
+                }
 
                 Spacer()
 
                 if isTesting { playbackSpeedMenu }
 
+                // --- Visibility Filters (v1.1) ---
+                HStack(spacing: PulseSpacing.s2) {
+                    Button(action: { filterInteractions.toggle() }) {
+                        Image(systemName: filterInteractions ? "cpu.fill" : "cpu")
+                            .foregroundStyle(filterInteractions ? PulseColor.streaming : PulseColor.text3)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle Agent Interactions (Owned sessions)")
+
+                    Button(action: { filterSystem.toggle() }) {
+                        Image(systemName: "server.rack")
+                            .opacity(filterSystem ? 1.0 : 0.5)
+                            .foregroundStyle(filterSystem ? PulseColor.quiet : PulseColor.text3)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle System Logs (Watched sessions)")
+                }
+                .padding(.horizontal, PulseSpacing.s2)
+                .padding(.vertical, 3)
+                .background(PulseColor.glass3.opacity(0.3))
+                .cornerRadius(PulseRadius.sm)
+
+                // --- Standard Controls ---
                 Button(action: { showActiveOnly.toggle() }) {
                     Image(systemName: showActiveOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .foregroundStyle(showActiveOnly ? PulseColor.streaming : PulseColor.text3)
@@ -226,25 +302,23 @@ struct HeaderView: View {
     }
 
     private var playbackSpeedMenu: some View {
-        Menu {
+        HStack(spacing: 2) {
             ForEach(Constants.Simulator.playbackSpeeds, id: \.self) { speed in
                 Button(action: { simulator.setPlaybackSpeed(speed) }) {
-                    HStack {
-                        Text("\(String(format: "%.1fx", speed))")
-                        if abs(playbackSpeed - speed) < 0.01 {
-                            Image(systemName: "checkmark")
-                        }
-                    }
+                    Text("\(String(format: "%.1fx", speed))")
+                        .font(PulseFont.meta)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(abs(playbackSpeed - speed) < 0.01 ? PulseColor.streaming : Color.clear)
+                        .foregroundStyle(abs(playbackSpeed - speed) < 0.01 ? Color.black : PulseColor.text3)
+                        .cornerRadius(4)
                 }
+                .buttonStyle(.plain)
             }
-        } label: {
-            Text("\(String(format: "%.1fx", playbackSpeed))")
-                .font(PulseFont.meta)
-                .padding(.horizontal, PulseSpacing.s2)
-                .padding(.vertical, 2)
-                .background(PulseColor.streaming.opacity(0.2))
-                .cornerRadius(PulseRadius.sm)
         }
+        .padding(2)
+        .background(PulseColor.glass3.opacity(0.3))
+        .cornerRadius(PulseRadius.sm)
         .help("Playback Speed (⌃→ to cycle)")
     }
 }

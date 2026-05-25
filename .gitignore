@@ -21,3 +21,4 @@ Pods/
 # Misc
 *.log
 *.tmp
+.aider*

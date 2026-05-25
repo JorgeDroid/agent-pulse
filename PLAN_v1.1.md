@@ -36,17 +36,18 @@ Este documento detalla las optimizaciones técnicas y de diseño para mejorar la
 - [x] Glassmorphism `.underWindowBackground` on FloatingPanel (enhanced glass)
 - [x] Dynamic menu bar icon (pulse wave when active)
 - [x] Variable playback speed in SimulatorManager (logic added)
+- [x] Monospaced syntax highlighting in ApprovalDetailView
+- [x] Critical notifications bypassing Do Not Disturb (DND Bypass)
+- [x] Hook auto-cleanup on session expiry
+- [x] UI for variable playback speed (buttons in Header + Floating HUD click-to-cycle)
+- [x] Header visibility filters (Thinking vs Action / System vs Agent)
 
 ### 🔄 In Progress
-- [ ] UI for variable playback speed (buttons in Header)
-- [x] Monospaced syntax highlighting in ApprovalDetailView
-- [ ] Critical notifications bypassing Do Not Disturb
-- [ ] Hook auto-cleanup on session expiry
-- [ ] Header filter buttons (Thinking vs Action)
+- [x] Fix HUD FloatingPanel layout compile block by implementing `anchorTopRight()` positioning.
 
 ### 📋 Backlog
 - [ ] Timeline view (Thinking → Action → Result)
-- [ ] Header filter buttons
 - [ ] Session export
 - [ ] Desktop Widget
 - [ ] App Store compliance review
+

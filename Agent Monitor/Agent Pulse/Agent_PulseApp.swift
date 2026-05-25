@@ -12,20 +12,18 @@ struct Agent_PulseApp: App {
         FontRegistrar.registerBundledFonts()
     }
 
-    var menuBarIcon: String {
+    var menuBarIconName: String {
         if logMonitor.agents.contains(where: { $0.status == .needsApproval }) {
-            return "exclamationmark.circle.fill"
-        } else if logMonitor.agents.contains(where: { $0.status == .active }) {
-            return "waveform.path.ecg"
+            return "MenuBarIconWithEcho"
         } else {
-            return "waveform.path"
+            return "MenuBarIcon"
         }
     }
 
     var body: some Scene {
         // MARK: - Main Terminal Window
         WindowGroup("Agent Pulse Terminal", id: "terminal") {
-            TerminalWindowView()
+            TerminalWindowView(isStandalone: true)
                 .environmentObject(accessManager)
                 .environmentObject(logMonitor)
                 .environmentObject(simulator)
@@ -60,23 +58,11 @@ struct Agent_PulseApp: App {
         .windowResizability(.contentMinSize)
         .defaultSize(width: 800, height: 500)
         .commands {
-            CommandGroup(after: .newItem) {
-                Button("New Terminal") {
-                    logMonitor.openNewTerminal()
-                    openTerminalWindow()
-                }
-                .keyboardShortcut("t", modifiers: [.command])
-
-                Button("Open Terminal Window") {
-                    openTerminalWindow()
-                }
-                .keyboardShortcut("t", modifiers: [.command, .shift])
-
-                Button("Open Dashboard") {
-                    openDashboardWindow()
-                }
-                .keyboardShortcut("d", modifiers: [.command])
-            }
+            PulseCommands(
+                logMonitor: logMonitor,
+                floatingManager: floatingManager,
+                simulator: simulator
+            )
         }
 
         // MARK: - Dashboard Window (full agent list view)
@@ -89,10 +75,10 @@ struct Agent_PulseApp: App {
         }
         .windowStyle(.titleBar)
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 480, height: 640)
+        .defaultSize(width: 1160, height: 700)
 
         // MARK: - Menu Bar Status Icon
-        MenuBarExtra("Agent Pulse", systemImage: menuBarIcon) {
+        MenuBarExtra("Agent Pulse", image: menuBarIconName) {
             MenuBarMenuView()
                 .environmentObject(accessManager)
                 .environmentObject(logMonitor)
@@ -102,24 +88,54 @@ struct Agent_PulseApp: App {
         .menuBarExtraStyle(.menu)
     }
 
-    /// Brings the Dashboard window forward, opening it if needed.
-    private func openDashboardWindow() {
-        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "dashboard" }) {
+    /// Focuses or opens the terminal WindowGroup.
+    private func openTerminalWindow() {
+        if let window = NSApp.windows.first(where: { $0.title.contains("Terminal") || $0.identifier?.rawValue == "terminal" }) {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
     }
+}
 
-    /// Opens (or focuses) the terminal WindowGroup.
-    private func openTerminalWindow() {
-        if let window = NSApp.windows.first(where: { $0.title.contains("Terminal") || $0.identifier?.rawValue == "terminal" }) {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        } else {
-            // Fallback: open via environment
-            NSApp.activate(ignoringOtherApps: true)
+// MARK: - App Commands Struct
+
+struct PulseCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+    @ObservedObject var logMonitor: ClaudeLogMonitor
+    @ObservedObject var floatingManager: FloatingWindowManager
+    @ObservedObject var simulator: SimulatorManager
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("New Terminal") {
+                logMonitor.openNewTerminal()
+                openWindow(id: "terminal")
+            }
+            .keyboardShortcut("t", modifiers: [.command])
+
+            Button("Open Terminal Window") {
+                openWindow(id: "terminal")
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+
+            Button("Open Dashboard") {
+                openWindow(id: "dashboard")
+            }
+            .keyboardShortcut("d", modifiers: [.command])
+
+            Divider()
+
+            Button("Report Bug…") {
+                BugReporter.capture(
+                    focal: nil,
+                    logMonitor: logMonitor,
+                    floatingManager: floatingManager,
+                    simulator: simulator
+                )
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
         }
     }
 }
@@ -127,6 +143,7 @@ struct Agent_PulseApp: App {
 // MARK: - Minimal Menu Bar Menu
 
 struct MenuBarMenuView: View {
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject var logMonitor: ClaudeLogMonitor
     @EnvironmentObject var simulator: SimulatorManager
     @EnvironmentObject var floatingManager: FloatingWindowManager
@@ -155,17 +172,13 @@ struct MenuBarMenuView: View {
 
             Button("Open Dashboard") {
                 NSApp.activate(ignoringOtherApps: true)
-                if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "dashboard" }) {
-                    window.makeKeyAndOrderFront(nil)
-                }
+                openWindow(id: "dashboard")
             }
             .keyboardShortcut("d", modifiers: [.command])
 
             Button("Open Terminal Window") {
                 NSApp.activate(ignoringOtherApps: true)
-                if let window = NSApp.windows.first(where: { $0.title.contains("Terminal") }) {
-                    window.makeKeyAndOrderFront(nil)
-                }
+                openWindow(id: "terminal")
             }
 
             Button(floatingManager.isFloating ? "Hide Monitor Overlay" : "Show Monitor Overlay") {
@@ -177,15 +190,23 @@ struct MenuBarMenuView: View {
                         logMonitor: logMonitor,
                         simulator: simulator,
                         openTerminalWindow: {
-                            if let window = NSApp.windows.first(where: { $0.title.contains("Terminal") }) {
-                                window.makeKeyAndOrderFront(nil)
-                            }
+                            openWindow(id: "terminal")
                         }
                     )
                 }
             }
 
             Divider()
+
+            Button("Report Bug…") {
+                BugReporter.capture(
+                    focal: nil,
+                    logMonitor: logMonitor,
+                    floatingManager: floatingManager,
+                    simulator: simulator
+                )
+            }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
 
             Button("Quit Agent Pulse") {
                 NSApplication.shared.terminate(nil)

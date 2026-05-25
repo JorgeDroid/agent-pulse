@@ -47,6 +47,26 @@ struct PendingApproval: Identifiable {
     }
 }
 
+enum TimelineEventType: String, Codable {
+    case thinking = "Thinking"
+    case action = "Action"
+    case result = "Result"
+    case approval = "Approval"
+    case system = "System"
+}
+
+struct TimelineEvent: Identifiable, Codable, Equatable {
+    let id: String
+    let type: TimelineEventType
+    let timestamp: Date
+    let title: String
+    let detail: String?
+
+    static func == (lhs: TimelineEvent, rhs: TimelineEvent) -> Bool {
+        lhs.id == rhs.id && lhs.type == rhs.type
+    }
+}
+
 struct Agent: Identifiable {
     let id: String
     let projectName: String
@@ -66,6 +86,9 @@ struct Agent: Identifiable {
 
     // Background agents are not counted for blocking
     var backgroundAgentToolIds: Set<String> = []
+
+    // Timeline event logs
+    var timelineEvents: [TimelineEvent] = []
 
     var currentForegroundToolCount: Int {
         activeToolIds.subtracting(backgroundAgentToolIds).count

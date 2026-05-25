@@ -7,6 +7,7 @@ class FloatingWindowManager: ObservableObject {
     @Published var isFloating: Bool = false
 
     private var panel: FloatingPanel?
+    private var hostingController: NSHostingController<AnyView>?
 
     /// Auto-show on launch — called from Agent_PulseApp
     func showOnLaunch(
@@ -26,7 +27,10 @@ class FloatingWindowManager: ObservableObject {
         openTerminalWindow: @escaping () -> Void
     ) {
         if let existing = panel {
-            existing.orderFront(nil)
+            existing.orderFrontRegardless()
+            DispatchQueue.main.async {
+                existing.anchorTopRight()
+            }
             isFloating = true
             return
         }
@@ -36,21 +40,25 @@ class FloatingWindowManager: ObservableObject {
             .environmentObject(logMonitor)
             .environmentObject(simulator)
 
-        let hostingView = NSHostingView(rootView: overlayView)
-        hostingView.frame = NSRect(x: 0, y: 0, width: 280, height: 240)
+        // NSHostingController with .preferredContentSize → controller's
+        // preferredContentSize tracks SwiftUI intrinsic size, and the panel
+        // resizes its content area to match. Lets the Pulse Bar grow/shrink
+        // as agent count changes without manual frame math.
+        let controller = NSHostingController(rootView: AnyView(overlayView))
+        controller.sizingOptions = .preferredContentSize
+        controller.view.wantsLayer = true
+        controller.view.layer?.backgroundColor = NSColor.clear.cgColor
+        self.hostingController = controller
 
-        let panel = FloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 280, height: 240))
-        panel.contentView = hostingView
-
-        // Position top-right corner
-        if let screen = NSScreen.main {
-            let screenFrame = screen.visibleFrame
-            let x = screenFrame.maxX - 300
-            let y = screenFrame.maxY - 260
-            panel.setFrameOrigin(NSPoint(x: x, y: y))
+        let initialSize = NSSize(width: 240, height: 60)
+        let panel = FloatingPanel(contentRect: NSRect(origin: .zero, size: initialSize))
+        panel.contentViewController = controller
+        panel.orderFrontRegardless()
+        
+        DispatchQueue.main.async {
+            panel.anchorTopRight()
         }
-
-        panel.orderFront(nil)
+        
         self.panel = panel
         isFloating = true
     }
@@ -58,6 +66,7 @@ class FloatingWindowManager: ObservableObject {
     func hide() {
         panel?.orderOut(nil)
         panel = nil
+        hostingController = nil
         isFloating = false
     }
 
@@ -71,44 +80,62 @@ class FloatingWindowManager: ObservableObject {
     }
 }
 
-// MARK: - Compact Floating HUD Agent View
+// MARK: - Pulse Bar Floating Widget (Variant B per design)
 
 struct FloatingAgentView: View {
     @EnvironmentObject var logMonitor: ClaudeLogMonitor
     @EnvironmentObject var accessManager: FolderAccessManager
     @EnvironmentObject var simulator: SimulatorManager
-    /// We bind to the agent's *id*, not the struct, so the card always re-reads
-    /// the latest snapshot from `logMonitor.agents`. Storing the `Agent` struct
-    /// captured a stale value — when the buffer-driven detector later replaced
-    /// the JSONL approval with the .ownedTerminal one (which has the actual
-    /// option list), the card kept rendering with the old empty-options
-    /// snapshot until the user dismissed and reselected.
+
+    /// We bind to the agent's *id* (not the struct) so the card always re-reads
+    /// the latest snapshot from logMonitor.agents — see commit `4a79489`.
     @State private var selectedApprovalAgentId: String? = nil
+
+    let openTerminalWindow: () -> Void
 
     private var selectedApprovalAgent: Agent? {
         guard let id = selectedApprovalAgentId else { return nil }
         return logMonitor.agents.first { $0.id == id }
     }
 
-    /// Callback to bring the terminal window to front
-    let openTerminalWindow: () -> Void
-
-    private var hasActiveAgents: Bool {
-        logMonitor.agents.contains { $0.status != .idle }
-    }
+    private var agents: [Agent] { logMonitor.agents }
+    private var hasActiveAgents: Bool { agents.contains { $0.status != .idle } }
+    private var streamingCount: Int { agents.filter { $0.status == .active }.count }
+    private var approvalCount: Int { agents.filter { $0.status == .needsApproval }.count }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider().background(PulseColor.divider)
-            content
+        VStack(spacing: PulseSpacing.s1) {
+            mainBar
+            if let agent = selectedApprovalAgent {
+                CompactApprovalCard(
+                    agent: agent,
+                    onApprove: {
+                        logMonitor.approveAgent(agent.id)
+                        selectedApprovalAgentId = nil
+                    },
+                    onSelectOption: { option in
+                        logMonitor.sendApprovalOption(option, for: agent.id)
+                        selectedApprovalAgentId = nil
+                    },
+                    onDismiss: {
+                        logMonitor.cancelApproval(for: agent.id)
+                        selectedApprovalAgentId = nil
+                    }
+                )
+                .frame(width: 360)
+                .glassPanel(.nested)
+                .id(agent.id)
+                .transition(.asymmetric(
+                    insertion: .move(edge: .top).combined(with: .opacity),
+                    removal: .move(edge: .top).combined(with: .opacity)
+                ))
+            }
             if simulator.isTesting { testModePill }
         }
-        .frame(width: Constants.UI.floatingPanelWidth)
-        .fixedSize(horizontal: true, vertical: true)
-        .glassPanel(.primary)
-        .overlay(borderOverlay)
+        .padding(PulseSpacing.s1)
+        .fixedSize()
         .animation(PulseMotion.snap, value: selectedApprovalAgentId)
+        .animation(PulseMotion.ease, value: agents.count)
         .onChange(of: logMonitor.agentNeedingApproval) { _, newVal in
             if let agentId = newVal {
                 selectedApprovalAgentId = agentId
@@ -116,95 +143,210 @@ struct FloatingAgentView: View {
         }
     }
 
-    // MARK: - Sections
+    // MARK: - Main bar (Pulse Bar variants by agent count)
 
-    private var header: some View {
-        HStack(spacing: PulseSpacing.s2) {
-            Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(hasActiveAgents ? PulseColor.streaming : PulseColor.text3)
-                .breathing(hasActiveAgents)
+    @ViewBuilder
+    private var mainBar: some View {
+        if !accessManager.hasAccess {
+            onboardingPanel
+        } else if agents.isEmpty {
+            emptyBar
+        } else if agents.count == 1 {
+            singleBar(agents[0])
+        } else if agents.count <= 5 {
+            multiBar
+        } else {
+            wideMultiBar
+        }
+    }
+
+    private var onboardingPanel: some View {
+        OnboardingView()
+            .environmentObject(accessManager)
+            .frame(width: 280)
+            .glassPanel(.primary)
+    }
+
+    private var emptyBar: some View {
+        HStack(spacing: PulseSpacing.s3) {
+            PulseGlyph(size: 14, color: PulseColor.text3)
             Text("Agent Pulse")
                 .font(PulseFont.h2)
+                .foregroundStyle(PulseColor.text2)
+            Text("· no agents")
+                .font(PulseFont.meta)
+                .foregroundStyle(PulseColor.text3)
+            Spacer(minLength: PulseSpacing.s2)
+            terminalButton
+        }
+        .padding(.horizontal, PulseSpacing.s4)
+        .padding(.vertical, PulseSpacing.s2)
+        .frame(width: 240)
+        .glassPanel(.primary, cornerRadius: PulseRadius.pill)
+    }
+
+    private func singleBar(_ agent: Agent) -> some View {
+        let glyphColor = approvalCount > 0 ? PulseColor.approval : (hasActiveAgents ? PulseColor.streaming : PulseColor.text3)
+        return HStack(spacing: PulseSpacing.s3) {
+            PulseGlyph(size: 14, color: glyphColor, animated: hasActiveAgents)
+            Circle()
+                .fill(dotColor(agent.status))
+                .frame(width: 9, height: 9)
+                .breathing(agent.status != .idle)
+            Text(agent.projectName)
+                .font(PulseFont.h2)
                 .foregroundStyle(PulseColor.text)
-            Spacer()
-            Button(action: openTerminalWindow) {
-                Image(systemName: "terminal")
-                    .font(.system(size: 11))
-                    .foregroundStyle(PulseColor.text3)
+                .lineLimit(1)
+            Text("· \(agent.status.rawValue.lowercased())")
+                .font(PulseFont.meta)
+                .foregroundStyle(agent.status == .needsApproval ? PulseColor.approval : PulseColor.text3)
+            if agent.status == .active {
+                Sparkline()
             }
-            .buttonStyle(.plain)
-            .help("Open Terminal Window")
+            if agent.status == .needsApproval {
+                Button("Answer") { selectedApprovalAgentId = agent.id }
+                    .buttonStyle(.pulse(.secondary))
+                    .controlSize(.small)
+            }
+            Spacer(minLength: PulseSpacing.s2)
+            terminalButton
+        }
+        .padding(.horizontal, PulseSpacing.s4)
+        .padding(.vertical, PulseSpacing.s2)
+        .frame(width: 320)
+        .glassPanel(.primary, cornerRadius: PulseRadius.pill)
+        .contentShape(Capsule())
+        .onTapGesture { handleAgentTap(agent) }
+    }
+
+    private var multiBar: some View {
+        let glyphColor = approvalCount > 0 ? PulseColor.approval : PulseColor.streaming
+        let needsApprovalAgent = agents.first(where: { $0.status == .needsApproval })
+        return HStack(spacing: PulseSpacing.s3) {
+            PulseGlyph(size: 14, color: glyphColor, animated: hasActiveAgents)
+            Text("\(agents.count) agents")
+                .font(PulseFont.h2)
+                .foregroundStyle(PulseColor.text)
+            Rectangle()
+                .fill(PulseColor.divider)
+                .frame(width: 1, height: 14)
+            HStack(spacing: PulseSpacing.s2) {
+                ForEach(agents) { agent in
+                    agentChip(agent, useShortName: true)
+                        .onTapGesture { handleAgentTap(agent) }
+                }
+            }
+            if let needs = needsApprovalAgent {
+                Button("Answer") { selectedApprovalAgentId = needs.id }
+                    .buttonStyle(.pulse(.secondary))
+                    .controlSize(.small)
+            }
+            Spacer(minLength: PulseSpacing.s2)
+            terminalButton
         }
         .padding(.horizontal, PulseSpacing.s3)
         .padding(.vertical, PulseSpacing.s2)
+        .glassPanel(.primary, cornerRadius: PulseRadius.pill)
     }
 
-    @ViewBuilder
-    private var content: some View {
-        if let agent = selectedApprovalAgent {
-            CompactApprovalCard(
-                agent: agent,
-                onApprove: {
-                    logMonitor.approveAgent(agent.id)
-                    selectedApprovalAgentId = nil
-                },
-                onSelectOption: { option in
-                    logMonitor.sendApprovalOption(option, for: agent.id)
-                    selectedApprovalAgentId = nil
-                },
-                onDismiss: { selectedApprovalAgentId = nil }
-            )
-            .transition(.asymmetric(
-                insertion: .move(edge: .bottom).combined(with: .opacity),
-                removal: .move(edge: .bottom).combined(with: .opacity)
-            ))
-            .id(agent.id)
-        } else if !accessManager.hasAccess {
-            OnboardingView()
-                .environmentObject(accessManager)
-        } else if logMonitor.agents.isEmpty && logMonitor.recentSessions.isEmpty {
-            VStack(spacing: PulseSpacing.s2) {
-                Image(systemName: "moon.zzz")
-                    .font(.system(size: 20))
-                    .foregroundStyle(PulseColor.text3)
-                Text("No Agents")
-                    .font(PulseFont.small)
-                    .foregroundStyle(PulseColor.text3)
+    private var wideMultiBar: some View {
+        let glyphColor = approvalCount > 0 ? PulseColor.approval : PulseColor.streaming
+        return VStack(alignment: .leading, spacing: PulseSpacing.s2) {
+            HStack(spacing: PulseSpacing.s2) {
+                PulseGlyph(size: 14, color: glyphColor, animated: hasActiveAgents)
+                Text("\(agents.count) agents")
+                    .font(PulseFont.h2)
+                    .foregroundStyle(PulseColor.text)
+                Text(summaryLine)
+                    .font(PulseFont.meta)
+                    .foregroundStyle(approvalCount > 0 ? PulseColor.approval : PulseColor.text3)
+                Spacer()
+                terminalButton
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.vertical, PulseSpacing.s4)
-        } else {
-            ScrollView {
-                VStack(spacing: 0) {
-                    if !logMonitor.agents.isEmpty {
-                        VStack(spacing: PulseSpacing.s1) {
-                            ForEach(logMonitor.agents) { agent in
-                                AgentOverlayRow(agent: agent)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { handleAgentTap(agent) }
-                            }
-                        }
-                        .padding(.vertical, PulseSpacing.s2)
-                    }
-
-                    if !logMonitor.recentSessions.isEmpty {
-                        RecentSessionsView()
-                    }
+            LazyVGrid(columns: gridColumns, alignment: .leading, spacing: PulseSpacing.s1) {
+                ForEach(agents) { agent in
+                    agentChip(agent, useShortName: false)
+                        .onTapGesture { handleAgentTap(agent) }
                 }
             }
         }
+        .padding(PulseSpacing.s3)
+        .frame(width: 400)
+        .glassPanel(.primary, cornerRadius: PulseRadius.lg)
+    }
+
+    private var summaryLine: String {
+        var parts: [String] = []
+        if streamingCount > 0 { parts.append("\(streamingCount) streaming") }
+        if approvalCount > 0 { parts.append("\(approvalCount) needs you") }
+        return parts.isEmpty ? "· all idle" : "· " + parts.joined(separator: " · ")
+    }
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 80), spacing: PulseSpacing.s1), count: 3)
+    }
+
+    // MARK: - Agent chip
+
+    private func agentChip(_ agent: Agent, useShortName: Bool) -> some View {
+        let isApproval = agent.status == .needsApproval
+        let fill: Color = isApproval ? PulseColor.approvalSoft : (useShortName ? .clear : PulseColor.glass2)
+        let border: Color = isApproval ? PulseColor.approval.opacity(0.5) : (useShortName ? .clear : PulseColor.hairline)
+        return HStack(spacing: PulseSpacing.s1) {
+            Circle()
+                .fill(dotColor(agent.status))
+                .frame(width: 8, height: 8)
+                .breathing(agent.status != .idle)
+            Text(useShortName ? shortName(agent.projectName) : agent.projectName)
+                .font(PulseFont.meta)
+                .foregroundStyle(isApproval ? PulseColor.approval : PulseColor.text2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, PulseSpacing.s2)
+        .padding(.vertical, 4)
+        .background(Capsule(style: .continuous).fill(fill))
+        .overlay(Capsule(style: .continuous).strokeBorder(border, lineWidth: 0.5))
+    }
+
+    // MARK: - Pieces
+
+    private var terminalButton: some View {
+        Button(action: openTerminalWindow) {
+            Image(systemName: "terminal")
+                .font(.system(size: 11))
+                .foregroundStyle(PulseColor.text3)
+        }
+        .buttonStyle(.plain)
+        .help("Open Terminal Window")
     }
 
     private var testModePill: some View {
-        Text("TEST MODE")
-            .font(PulseFont.meta)
-            .foregroundStyle(PulseColor.text)
-            .padding(.horizontal, PulseSpacing.s2)
-            .padding(.vertical, 3)
-            .background(PulseColor.quiet.opacity(0.6))
-            .cornerRadius(PulseRadius.sm)
-            .padding(.bottom, PulseSpacing.s2)
+        Button(action: { simulator.cycleSpeed() }) {
+            Text("TEST MODE · \(String(format: "%.1fx", simulator.playbackSpeed))")
+                .font(PulseFont.meta)
+                .foregroundStyle(PulseColor.text)
+                .padding(.horizontal, PulseSpacing.s2)
+                .padding(.vertical, 3)
+                .background(PulseColor.quiet.opacity(0.6))
+                .cornerRadius(PulseRadius.sm)
+        }
+        .buttonStyle(.plain)
+        .help("Test Mode Playback Speed (Click to cycle)")
+    }
+
+    // MARK: - Helpers
+
+    private func dotColor(_ status: AgentStatus) -> Color {
+        switch status {
+        case .active:        return PulseColor.streaming
+        case .idle:          return PulseColor.idle
+        case .needsApproval: return PulseColor.approval
+        }
+    }
+
+    private func shortName(_ name: String) -> String {
+        String(name.split(separator: "-").first ?? Substring(name))
     }
 
     private func handleAgentTap(_ agent: Agent) {
@@ -217,20 +359,9 @@ struct FloatingAgentView: View {
             openTerminalWindow()
         }
     }
-
-    /// Amber border surfaces when an approval card is showing; otherwise
-    /// transparent so the glass-panel hairline shows through unchanged.
-    private var borderOverlay: some View {
-        RoundedRectangle(cornerRadius: PulseRadius.window, style: .continuous)
-            .strokeBorder(
-                selectedApprovalAgentId != nil ? PulseColor.approval.opacity(0.5) : .clear,
-                lineWidth: 1.5
-            )
-            .animation(PulseMotion.ease, value: selectedApprovalAgentId)
-    }
 }
 
-// MARK: - Compact Approval Card (inline, fits inside the 280pt HUD)
+// MARK: - Compact Approval Card (inline below the Pulse Bar when an approval is selected)
 
 struct CompactApprovalCard: View {
     let agent: Agent
@@ -245,7 +376,6 @@ struct CompactApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PulseSpacing.s3) {
             header
-
             if let approval = agent.primaryApproval {
                 toolRow(approval)
                 if let command = approval.commandPreview {
@@ -254,7 +384,6 @@ struct CompactApprovalCard: View {
                     filePathPill(path)
                 }
             }
-
             actionRow
         }
         .padding(PulseSpacing.s3)
@@ -433,71 +562,3 @@ struct CompactApprovalCard: View {
         }
     }
 }
-
-// MARK: - Individual Agent Row in Overlay
-
-struct AgentOverlayRow: View {
-    let agent: Agent
-    @State private var isHovered = false
-
-    private var dotColor: Color {
-        switch agent.status {
-        case .active:        return PulseColor.streaming
-        case .idle:          return PulseColor.idle
-        case .needsApproval: return PulseColor.approval
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: PulseSpacing.s2) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-                .breathing(agent.status != .idle)
-
-            Text(agent.projectName)
-                .font(PulseFont.body)
-                .lineLimit(1)
-                .foregroundStyle(PulseColor.text)
-
-            Spacer()
-
-            trailingDetail
-        }
-        .padding(.horizontal, PulseSpacing.s3)
-        .padding(.vertical, PulseSpacing.s1)
-        .background(
-            RoundedRectangle(cornerRadius: PulseRadius.sm, style: .continuous)
-                .fill(isHovered ? PulseColor.glass3 : .clear)
-                .padding(.horizontal, PulseSpacing.s1)
-        )
-        .onHover { isHovered = $0 }
-        .animation(PulseMotion.easeFast, value: isHovered)
-    }
-
-    @ViewBuilder
-    private var trailingDetail: some View {
-        if agent.controlMode == .watching {
-            Text("Watching")
-                .font(PulseFont.small)
-                .foregroundStyle(PulseColor.text4)
-                .italic()
-        } else if agent.status == .needsApproval {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(PulseColor.approval)
-                .font(.system(size: 10))
-        } else if let action = agent.currentActionText, agent.status == .active {
-            Text(action)
-                .font(PulseFont.small)
-                .foregroundStyle(PulseColor.text3)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: 110, alignment: .trailing)
-        } else {
-            Text(agent.status.rawValue)
-                .font(PulseFont.small)
-                .foregroundStyle(PulseColor.text3)
-        }
-    }
-}
-

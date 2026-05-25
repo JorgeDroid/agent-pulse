@@ -7,13 +7,13 @@ class FloatingPanel: NSPanel {
     init(contentRect: NSRect) {
         super.init(
             contentRect: contentRect,
-            styleMask: [.nonactivatingPanel, .titled, .closable, .fullSizeContentView],
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         
-        // Always on top
-        level = .floating
+        // Always on top system-wide
+        level = .statusBar
         
         // Transparent titlebar with no visible chrome
         titlebarAppearsTransparent = true
@@ -25,10 +25,10 @@ class FloatingPanel: NSPanel {
         // Allow it to be visible on all Spaces
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         
-        // Visual: rounded corners, shadow
+        // Visual: rounded corners
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         
         // Don't hide when app loses focus
         hidesOnDeactivate = false
@@ -38,5 +38,28 @@ class FloatingPanel: NSPanel {
         
         // Remember position
         setFrameAutosaveName("AgentMonitorFloatingPanel")
+        
+        // Auto-reanchor to top right when the content resizes dynamically
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleResize),
+            name: NSWindow.didResizeNotification,
+            object: self
+        )
+    }
+    
+    @objc private func handleResize() {
+        anchorTopRight()
+    }
+    
+    func anchorTopRight() {
+        if let screen = NSScreen.main {
+            let screenFrame = screen.visibleFrame
+            // Position panel at top right corner with 20pt padding
+            let x = screenFrame.maxX - frame.width - 20
+            let y = screenFrame.maxY - frame.height - 20
+            setFrameOrigin(NSPoint(x: x, y: y))
+        }
     }
 }
+

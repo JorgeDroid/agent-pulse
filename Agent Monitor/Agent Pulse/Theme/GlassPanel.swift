@@ -24,10 +24,10 @@ private struct GlassPanelModifier: ViewModifier {
             .overlay(shape.strokeBorder(PulseColor.hairline, lineWidth: 0.5))
             .clipShape(shape)
             .compositingGroup()
-            .shadow(color: .black.opacity(level == .primary ? 0.55 : 0.0),
-                    radius: level == .primary ? 18 : 0, x: 0, y: level == .primary ? 12 : 0)
-            .shadow(color: .black.opacity(level == .primary ? 0.35 : 0.0),
-                    radius: level == .primary ? 4 : 0, x: 0, y: level == .primary ? 2 : 0)
+            .shadow(color: .black.opacity(level == .primary ? 0.15 : 0.0),
+                    radius: level == .primary ? 12 : 0, x: 0, y: level == .primary ? 6 : 0)
+            .shadow(color: .black.opacity(level == .primary ? 0.10 : 0.0),
+                    radius: level == .primary ? 3 : 0, x: 0, y: level == .primary ? 1 : 0)
     }
 
     @ViewBuilder
