@@ -4,6 +4,15 @@ import Foundation
 /// On-demand snapshot of app state for diagnosing terminal↔widget inconsistencies.
 /// See .knowledge/modules/bug-capture.md and .knowledge/decisions/012-bug-capture-snapshots.md.
 enum BugReporter {
+    enum CaptureKind {
+        case manual
+        case auto(hit: AnomalyHit)
+
+        var ruleName: String? {
+            if case .auto(let h) = self { return h.ruleName } else { return nil }
+        }
+    }
+
     struct CaptureResult {
         let folderURL: URL?
         let durationMs: Int
@@ -14,13 +23,15 @@ enum BugReporter {
         focal: Agent?,
         logMonitor: ClaudeLogMonitor,
         floatingManager: FloatingWindowManager,
-        simulator: SimulatorManager
+        simulator: SimulatorManager,
+        kind: CaptureKind = .manual
     ) -> CaptureResult {
         let start = Date()
-        PulseLogger.info("BugReporter capture started", category: .ui)
-        PulseMetrics.increment("bug_captures_total")
+        let label = kind.ruleName.map { "auto/\($0)" } ?? "manual"
+        PulseLogger.info("BugReporter capture started (\(label))", category: .ui)
+        PulseMetrics.increment("bug_captures_total_\(label)")
 
-        guard let folder = makeCaptureFolder() else {
+        guard let folder = makeCaptureFolder(kind: kind) else {
             PulseLogger.error("BugReporter could not create capture folder", category: .error)
             return CaptureResult(folderURL: nil, durationMs: 0)
         }
@@ -29,7 +40,7 @@ enum BugReporter {
             ?? logMonitor.agents.first(where: { $0.status == .needsApproval })
             ?? logMonitor.agents.first
 
-        writeReport(folder: folder, focal: focalAgent, agents: logMonitor.agents, simulator: simulator, floatingManager: floatingManager)
+        writeReport(folder: folder, focal: focalAgent, agents: logMonitor.agents, simulator: simulator, floatingManager: floatingManager, kind: kind)
         writeAgentState(folder: folder, agents: logMonitor.agents)
         writeWidgetState(folder: folder, floatingManager: floatingManager, agents: logMonitor.agents, focal: focalAgent)
         writeMetrics(folder: folder)
@@ -41,24 +52,35 @@ enum BugReporter {
         PulseMetrics.recordTimer("bug_capture_duration_ms", duration: Double(durationMs) / 1000)
         PulseLogger.info("BugReporter capture completed in \(durationMs)ms → \(folder.lastPathComponent)", category: .ui)
 
-        NSWorkspace.shared.activateFileViewerSelecting([folder])
+        // Only manual captures pop Finder — auto-captures stay silent so they
+        // don't interrupt the user while they're working.
+        if case .manual = kind {
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+        }
         return CaptureResult(folderURL: folder, durationMs: durationMs)
     }
 
     // MARK: - Folder
 
-    private static func makeCaptureFolder() -> URL? {
+    private static func makeCaptureFolder(kind: CaptureKind) -> URL? {
         let fm = FileManager.default
         guard let base = try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else {
             return nil
         }
-        let bugs = base.appendingPathComponent("AgentPulse", isDirectory: true)
+        var root = base.appendingPathComponent("AgentPulse", isDirectory: true)
             .appendingPathComponent("bugs", isDirectory: true)
+        switch kind {
+        case .manual:
+            root = root.appendingPathComponent("manual", isDirectory: true)
+        case .auto(let hit):
+            root = root.appendingPathComponent("auto", isDirectory: true)
+                       .appendingPathComponent(hit.ruleName, isDirectory: true)
+        }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"
         let stamp = formatter.string(from: Date())
         let short = UUID().uuidString.split(separator: "-").first.map(String.init) ?? "xxxxxxxx"
-        let folder = bugs.appendingPathComponent("\(stamp)-\(short)", isDirectory: true)
+        let folder = root.appendingPathComponent("\(stamp)-\(short)", isDirectory: true)
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             return folder
@@ -70,7 +92,7 @@ enum BugReporter {
 
     // MARK: - report.md
 
-    private static func writeReport(folder: URL, focal: Agent?, agents: [Agent], simulator: SimulatorManager, floatingManager: FloatingWindowManager) {
+    private static func writeReport(folder: URL, focal: Agent?, agents: [Agent], simulator: SimulatorManager, floatingManager: FloatingWindowManager, kind: CaptureKind) {
         let stamp = isoStamp()
         let focalLines: String = {
             guard let a = focal else { return "_(no active agent at moment of capture)_" }
@@ -100,12 +122,33 @@ enum BugReporter {
             """
         }()
 
-        let body = """
-        # [BUG-\(isoDate())] <fill in: what's broken in plain English>
+        // Auto-captures pre-fill mismatch_type, captured-by, and hypothesis from the
+        // rule that fired. Manual captures leave the placeholders for the user.
+        let (mismatchLine, capturedByLine, titleSuffix, prefilledHypothesis) : (String, String, String, String) = {
+            switch kind {
+            case .manual:
+                return (
+                    "**Mismatch type:** `OPTIONS_DRIFT` | `STALE_WIDGET` | `STALE_TERMINAL` | `WRONG_OPTION_SENT` | `NO_OPTION_SENT` | `OTHER` *(circle one)*",
+                    "**Captured by:** BugReporter v1 (manual ⌘⇧B)",
+                    "<fill in: what's broken in plain English>",
+                    "_<your best guess at root cause>_"
+                )
+            case .auto(let hit):
+                return (
+                    "**Mismatch type:** `\(hit.mismatchType)` *(set by rule)*",
+                    "**Captured by:** AnomalyDetector / `\(hit.ruleName)`",
+                    "[AUTO: \(hit.ruleName)] \(hit.mismatchType)",
+                    hit.hypothesis
+                )
+            }
+        }()
 
-        **Mismatch type:** `OPTIONS_DRIFT` | `STALE_WIDGET` | `STALE_TERMINAL` | `WRONG_OPTION_SENT` | `NO_OPTION_SENT` | `OTHER` *(circle one)*
+        let body = """
+        # [BUG-\(isoDate())] \(titleSuffix)
+
+        \(mismatchLine)
         **Severity:** blocker | high | medium | low
-        **Captured by:** BugReporter v1 (auto)
+        \(capturedByLine)
         **Status:** open
         **Captured at:** \(stamp)
         **Test mode:** \(simulator.isTesting)
@@ -166,11 +209,12 @@ enum BugReporter {
         - `terminal-tail.txt` — placeholder (paste TUI output here)
 
         ## Hypothesis
-        _<your best guess at root cause>_
+        \(prefilledHypothesis)
 
         Related:
         - [[decisions/007-approval-flow-incomplete]]
         - [[decisions/012-bug-capture-snapshots]]
+        - [[decisions/014-anomaly-detection-architecture]]
 
         ## Resolution
         _<empty until fixed>_

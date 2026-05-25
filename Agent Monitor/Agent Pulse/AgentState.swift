@@ -5,6 +5,9 @@ enum AgentStatus: String, Codable {
     case active = "Active"
     case idle = "Idle"
     case needsApproval = "Needs Approval"
+    /// Terminal process ended cleanly. Distinct from `.idle` (which means stale /
+    /// no terminal attached). See decisions/013-completed-state.
+    case completed = "Completed"
 }
 
 enum ControlMode: Equatable {

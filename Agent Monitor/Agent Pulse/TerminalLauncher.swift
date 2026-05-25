@@ -49,6 +49,10 @@ class TerminalLauncher: ObservableObject {
         view.processDelegate = processDelegate
         view.onOutput = { [weak self] in self?.didReceiveOutput() }
         view.onBell = { [weak self] in self?.didReceiveBell() }
+        view.onProcessExit = { [weak self] code in
+            PulseLogger.info("Terminal process exited code=\(code ?? -1)", category: .terminal)
+            DispatchQueue.main.async { self?.isRunning = false }
+        }
         self.terminalView = view
         startProcess()
         if let cmd = startupCommand {

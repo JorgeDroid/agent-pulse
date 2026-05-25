@@ -7,6 +7,7 @@ struct Agent_PulseApp: App {
     @StateObject private var logMonitor = ClaudeLogMonitor()
     @StateObject private var simulator = SimulatorManager()
     @StateObject private var floatingManager = FloatingWindowManager()
+    @StateObject private var anomalyDetector = AnomalyDetector()
 
     init() {
         FontRegistrar.registerBundledFonts()
@@ -33,6 +34,11 @@ struct Agent_PulseApp: App {
                     if let url = accessManager.monitoredFolderURL {
                         logMonitor.startMonitoring(in: url)
                     }
+                    anomalyDetector.start(
+                        logMonitor: logMonitor,
+                        floatingManager: floatingManager,
+                        simulator: simulator
+                    )
                     // Auto-show the floating agent monitor overlay
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                         floatingManager.showOnLaunch(

@@ -14,11 +14,13 @@ enum PulseColor {
     static let quiet     = Color.oklch(0.74, 0.05,  220)
     static let streaming = Color.oklch(0.80, 0.16,  165)
     static let approval  = Color.oklch(0.82, 0.16,  75)
+    static let completed = Color.oklch(0.78, 0.14,  240)
     static let error     = Color.oklch(0.72, 0.18,  25)
 
     static let idleSoft      = Color.oklch(0.62, 0.018, 260, alpha: 0.18)
     static let streamingSoft = Color.oklch(0.80, 0.16,  165, alpha: 0.22)
     static let approvalSoft  = Color.oklch(0.82, 0.16,  75,  alpha: 0.24)
+    static let completedSoft = Color.oklch(0.78, 0.14,  240, alpha: 0.22)
 
     // Text tiers — adaptive
     static let text  = Color.adaptive(light: .oklch(0.20, 0.005, 80),  dark: .oklch(0.96, 0.005, 80))

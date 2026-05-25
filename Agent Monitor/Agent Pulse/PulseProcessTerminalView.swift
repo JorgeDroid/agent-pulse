@@ -18,6 +18,11 @@ final class PulseProcessTerminalView: LocalProcessTerminalView {
     /// Claude Code rendering a permission prompt.
     var onBell: (() -> Void)?
 
+    /// Fired when the subprocess exits (user types `exit`, claude exits, or kill).
+    /// Used by `TerminalLauncher` to flip `isRunning=false` and by
+    /// `ClaudeLogMonitor` to transition the agent to `.completed`.
+    var onProcessExit: ((Int32?) -> Void)?
+
     private var rangeChangedCount = 0
     private var bellCount = 0
 
@@ -55,5 +60,11 @@ final class PulseProcessTerminalView: LocalProcessTerminalView {
         NSLog("[Pulse] bell #\(bellCount) handler=\(onBell != nil)")
         super.bell(source: source)
         onBell?()
+    }
+
+    override func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
+        NSLog("[Pulse] processTerminated exitCode=\(exitCode ?? -1) handler=\(onProcessExit != nil)")
+        super.processTerminated(source, exitCode: exitCode)
+        onProcessExit?(exitCode)
     }
 }

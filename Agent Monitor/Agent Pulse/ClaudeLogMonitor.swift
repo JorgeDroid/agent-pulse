@@ -280,6 +280,9 @@ class ClaudeLogMonitor: ObservableObject {
         // terminal can `claude --resume`. Fall back to the caller-supplied directory.
         let resolvedDirectory = resolveAgentCwd(agentId: agent.id) ?? directory
         let resolvedPath = resolvedDirectory.resolvingSymlinksInPath().path
+        let sessionId = resolveAgentSessionId(agentId: agent.id)
+        let resumeCmd = sessionId.map { "claude --resume \($0)" } ?? "claude --continue"
+        let wasExpectedResume = (sessionId != nil)
         DispatchQueue.main.async {
             // Match by agentId OR by directory — a tab opened previously from the recent
             // sessions list will have agentId=nil but the same project cwd.
@@ -289,16 +292,38 @@ class ClaudeLogMonitor: ObservableObject {
             }) {
                 self.activeTerminalTabId = existing.id.uuidString
                 self.ensureOwnedBridge(for: agent.id, tabId: existing.id.uuidString)
+                // Existing tab → not spawning resume here. Anomaly rule will see this.
+                WidgetActionBus.shared.publish(.openIdleAgent(agentId: agent.id, expectedResume: false, reason: "reused existing tab"))
                 return
             }
             let newTab = TerminalTab(agentId: agent.id, agentName: agent.projectName, directory: resolvedDirectory)
             self.terminalTabs.append(newTab)
-            let launcher = TerminalLauncher(directory: resolvedDirectory)
+            let launcher = TerminalLauncher(directory: resolvedDirectory, startupCommand: resumeCmd)
             self.terminalLaunchers[newTab.id.uuidString] = launcher
             self.activeTerminalTabId = newTab.id.uuidString
 
             self.ensureOwnedBridge(for: agent.id, tabId: newTab.id.uuidString, launcher: launcher)
+            WidgetActionBus.shared.publish(.openIdleAgent(agentId: agent.id, expectedResume: wasExpectedResume, reason: "spawned with \(resumeCmd)"))
         }
+    }
+
+    /// Returns the session id (JSONL filename minus extension) of the most-recent
+    /// session for the agent. Used to construct `claude --resume <sessionId>`.
+    private func resolveAgentSessionId(agentId: String) -> String? {
+        guard let storageDirPath = fileToAgentID.first(where: { $0.value == agentId })?.key else { return nil }
+        let storageDir = URL(fileURLWithPath: storageDirPath)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: storageDir,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return nil }
+        let mostRecent = entries
+            .filter { $0.pathExtension == "jsonl" }
+            .compactMap { url -> (URL, Date)? in
+                guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return nil }
+                return (url, date)
+            }
+            .max(by: { $0.1 < $1.1 })?.0
+        return mostRecent?.deletingPathExtension().lastPathComponent
     }
 
     /// Mark an agent as `.owned` and wire liveState observation. Safe to call more
@@ -470,6 +495,25 @@ class ClaudeLogMonitor: ObservableObject {
                         }
                     }
                 }
+            }
+            .store(in: &cancellables)
+
+        // Bridge isRunning: when the subprocess exits (user typed `exit`, claude finished,
+        // or process killed), transition the owned agent to .completed. See decisions/013.
+        launcher.$isRunning
+            .receive(on: DispatchQueue.main)
+            .dropFirst()  // skip the initial true emitted on startup
+            .removeDuplicates()
+            .sink { [weak self] running in
+                guard let self = self, !running,
+                      var agent = self.agentMap[agentId],
+                      agent.controlMode == .owned else { return }
+                let previous = agent.status
+                agent.status = .completed
+                agent.pendingApprovals.removeAll()
+                self.agentMap[agentId] = agent
+                self.publishState()
+                PulseLogger.info("Agent transition \(agentId): \(previous) → .completed (process exited)", category: .state)
             }
             .store(in: &cancellables)
     }

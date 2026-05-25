@@ -72,6 +72,7 @@ struct TerminalTabButton: View {
         case .active:        return PulseColor.streaming
         case .idle:          return PulseColor.idle
         case .needsApproval: return PulseColor.approval
+        case .completed:     return PulseColor.completed
         }
     }
 

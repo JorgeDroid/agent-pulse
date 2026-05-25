@@ -110,10 +110,12 @@ struct FloatingAgentView: View {
                 CompactApprovalCard(
                     agent: agent,
                     onApprove: {
+                        WidgetActionBus.shared.publish(.approvalOption(agentId: agent.id, label: "Approve (default)", payload: "<default>"))
                         logMonitor.approveAgent(agent.id)
                         selectedApprovalAgentId = nil
                     },
                     onSelectOption: { option in
+                        WidgetActionBus.shared.publish(.approvalOption(agentId: agent.id, label: option.label, payload: option.payload))
                         logMonitor.sendApprovalOption(option, for: agent.id)
                         selectedApprovalAgentId = nil
                     },
@@ -342,6 +344,7 @@ struct FloatingAgentView: View {
         case .active:        return PulseColor.streaming
         case .idle:          return PulseColor.idle
         case .needsApproval: return PulseColor.approval
+        case .completed:     return PulseColor.completed
         }
     }
 
