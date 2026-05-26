@@ -16,20 +16,60 @@ class TerminalLauncher: ObservableObject {
     private let startupCommand: String?
     @Published var isRunning: Bool = false
     @Published private(set) var liveState: LiveTerminalState = .startup
+    @Published var probe: TerminalActivityProbe!
     private(set) var lastOutputAt: Date = .distantPast
-    private var quietTimer: Timer?
-    private var streamingDetectionTimer: Timer?
-    private let quietThreshold: TimeInterval = 0.5
-    /// Period for re-running prompt detection while in .streaming state.
-    /// Needed because Claude Code's TUI redraws continuously (cursor blink,
-    /// progress spinner), so the quiet-timer path never fires during a live
-    /// prompt and we'd otherwise miss it forever.
-    private let streamingDetectionPeriod: TimeInterval = 1.0
-    private var lastDetectionRunAt: Date = .distantPast
+    private var cancellables = Set<AnyCancellable>()
 
     init(directory: URL, startupCommand: String? = nil) {
         self.directory = directory
         self.startupCommand = startupCommand
+        
+        let detectors: [TerminalSignalDetector] = [
+            ProcessGoneDetector(),
+            ClaudeAskUserQuestionDetector(),
+            AntigravityPromptDetector(),
+            OpenCodePromptDetector(),
+            ShellPromptDetector(),
+            ClaudeTurnFooterDetector(),
+            CompletionPhraseDetector()
+        ]
+        
+        self.probe = TerminalActivityProbe(detectors: detectors) { [weak self] in
+            self?.snapshotLastRows(20) ?? []
+        }
+        
+        // Wire probe's observedState publisher to liveState for backward compatibility
+        self.probe.$observedState
+            .map { observed -> LiveTerminalState in
+                switch observed {
+                case .working:
+                    return .streaming
+                case .waiting(let hint):
+                    if hint.kind == .toolApproval {
+                        let prompt = DetectedPrompt(
+                            questionLine: hint.rawSnippet ?? "Action approval required",
+                            options: (hint.approvalOptions ?? []).enumerated().map { index, option in
+                                ApprovalOption(id: UUID().uuidString, label: option, payload: "\(index + 1)", isDefault: index == 0)
+                            },
+                            footerSeen: true
+                        )
+                        return .needsApproval(prompt: prompt)
+                    } else {
+                        return .quiet
+                    }
+                case .done:
+                    return .quiet
+                }
+            }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                self?.liveState = state
+            }
+            .store(in: &cancellables)
+    }
+    
+    func snapshotLastRows(_ count: Int = 20) -> [String] {
+        return snapshotLastLines(count)?.components(separatedBy: "\n") ?? []
     }
 
     /// Returns the launcher's persistent terminal NSView, creating it (and starting the
@@ -51,7 +91,10 @@ class TerminalLauncher: ObservableObject {
         view.onBell = { [weak self] in self?.didReceiveBell() }
         view.onProcessExit = { [weak self] code in
             PulseLogger.info("Terminal process exited code=\(code ?? -1)", category: .terminal)
-            DispatchQueue.main.async { self?.isRunning = false }
+            DispatchQueue.main.async {
+                self?.isRunning = false
+                self?.probe.notifyProcessTerminated()
+            }
         }
         self.terminalView = view
         startProcess()
@@ -107,89 +150,13 @@ class TerminalLauncher: ObservableObject {
     func didReceiveOutput() {
         PulseMetrics.increment("terminalActivityEvents")
         lastOutputAt = Date()
-
-        switch liveState {
-        case .startup:
-            liveState = .streaming
-            NSLog("[Pulse] liveState: startup → streaming")
-            PulseLogger.info("liveState: startup → streaming", category: .terminal)
-        case .streaming:
-            break
-        case .quiet:
-            liveState = .streaming
-            NSLog("[Pulse] liveState: quiet → streaming")
-            PulseLogger.info("liveState: quiet → streaming", category: .terminal)
-        case .needsApproval:
-            // Don't leave .needsApproval on spurious output — the prompt text
-            // is still in the buffer. Reschedule the quiet timer; the next
-            // detection run will re-evaluate and transition if the prompt
-            // actually disappeared.
-            PulseLogger.info("liveState: staying needsApproval, rescheduling timer", category: .terminal)
-        }
-
-        quietTimer?.invalidate()
-        quietTimer = Timer.scheduledTimer(withTimeInterval: quietThreshold, repeats: false) { [weak self] _ in
-            NSLog("[Pulse] quietTimer fired, running prompt detection")
-            PulseLogger.info("quietTimer fired, running prompt detection", category: .terminal)
-            self?.runPromptDetection()
-        }
-
-        // Claude Code's TUI redraws continuously, so the quiet timer rarely
-        // fires while a prompt is on screen. Run detection periodically during
-        // streaming too — debounced via lastDetectionRunAt so we don't thrash.
-        if streamingDetectionTimer == nil {
-            streamingDetectionTimer = Timer.scheduledTimer(withTimeInterval: streamingDetectionPeriod, repeats: true) { [weak self] _ in
-                guard let self = self else { return }
-                if case .needsApproval = self.liveState { return } // already detected
-                if Date().timeIntervalSince(self.lastDetectionRunAt) < self.streamingDetectionPeriod * 0.5 { return }
-                NSLog("[Pulse] streamingDetectionTimer fired, running prompt detection")
-                self.runPromptDetection()
-            }
-        }
+        probe.notifyBytes()
     }
 
     func didReceiveBell() {
         PulseMetrics.increment("bellEvents")
-        NSLog("[Pulse] Bell received (state=\(liveState))")
         PulseLogger.info("Bell received", category: .terminal)
-
-        // Claude Code rings the BEL when it puts up a permission prompt, but the
-        // launcher may be in any state (startup, streaming, quiet, …). Always
-        // run detection — it's cheap and the prompt may be visible regardless.
-        runPromptDetection()
-    }
-
-    private func runPromptDetection() {
-        lastDetectionRunAt = Date()
-        guard let snapshot = snapshotLastLines(60) else {
-            NSLog("[Pulse] runPromptDetection: NO terminal buffer available")
-            PulseLogger.warning("runPromptDetection: no terminal buffer available", category: .terminal)
-            liveState = .quiet
-            return
-        }
-
-        let hasMarker = snapshot.contains("Do you want to proceed?")
-        NSLog("[Pulse] runPromptDetection: snapshot=\(snapshot.count) chars, hasMarker=\(hasMarker)")
-        if !hasMarker {
-            // Dump the entire snapshot so we can see what's actually in the buffer
-            // versus what the user sees on screen.
-            PulseLogger.warning("runPromptDetection: marker MISSING. FULL snapshot follows:\n\(snapshot)", category: .terminal)
-        } else {
-            PulseLogger.info("runPromptDetection: snapshot (\(snapshot.count) chars), hasMarker=true: tail=\(String(snapshot.suffix(500)))", category: .terminal)
-        }
-
-        if let prompt = TerminalPromptDetector.detect(snapshot) {
-            PulseMetrics.increment("promptDetections")
-            NSLog("[Pulse] Prompt DETECTED: \(prompt.options.count) options")
-            PulseLogger.info("Prompt detected: \(prompt.questionLine) (\(prompt.options.count) options)", category: .terminal)
-            liveState = .needsApproval(prompt: prompt)
-            streamingDetectionTimer?.invalidate()
-            streamingDetectionTimer = nil
-        } else {
-            NSLog("[Pulse] runPromptDetection: no prompt detected (hasMarker=\(hasMarker))")
-            PulseLogger.info("runPromptDetection: no prompt detected (hasMarker=\(hasMarker))", category: .terminal)
-            liveState = .quiet
-        }
+        probe.notifyBell()
     }
 
     func terminate() {
@@ -197,10 +164,7 @@ class TerminalLauncher: ObservableObject {
         let exitCmd = Array("exit\n".utf8)
         terminalView?.send(data: exitCmd[...])
         isRunning = false
-        quietTimer?.invalidate()
-        quietTimer = nil
-        streamingDetectionTimer?.invalidate()
-        streamingDetectionTimer = nil
+        probe.shutdown()
     }
 
     /// Writes raw text into the PTY (e.g. an option keystroke "1\n" to answer a

@@ -13,12 +13,12 @@ Agent Pulse is a native macOS application that monitors Claude Code agent activi
 ## Core Architecture Layers
 
 ### 1. **Log Monitoring & Parsing**
-- **ClaudeLogMonitor**: Central observable that scans directories for JSONL files
-  - Watches `~/.claude/projects/` for agent session logs
-  - Parses JSONL records (types: `assistant`, `user`, `system`, `progress`)
-  - Tracks agent states: Active, Idle, NeedsApproval
-  - Manages timers for permission delays and state transitions
-  - **Recent Sessions detection** (added 2026-05-22): pure `computeRecentSessions(rootURL:openTabPaths:)` enumerates all `.jsonl` files in `/projects/`, dedupes by directory, sorts by mod date, excludes paths already open in tabs, and limits to 10. Refreshed via dedicated 5s timer (`recentSessionsTimer`), independent of JSONL parsing.
+- **AgentMonitorProtocol**: Common protocol for monitoring active sessions across different providers.
+- **ClaudeLogMonitor**: Central observable that scans `~/.claude/projects/` for Claude JSONL logs.
+- **AntigravityMonitor**: Central observable that scans `~/.gemini/antigravity-cli/brain/` for Antigravity transcripts.
+- **OpenCodeMonitor**: Central observable that queries `~/.local/share/opencode/opencode.db` for OpenCode sessions.
+  - Monitors and parses SQLite database for real-time state.
+  - Tracks states: Active, Idle, NeedsApproval, Completed.
 
 ### 2. **State Management**
 - **AgentState.swift**: Core data models

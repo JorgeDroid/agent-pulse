@@ -14,9 +14,11 @@ struct TerminalWindowView: View {
                 TerminalTabBar(
                     tabs: logMonitor.terminalTabs,
                     agents: logMonitor.agents,
+                    recentSessions: logMonitor.recentSessions,
                     activeTabId: $logMonitor.activeTerminalTabId,
                     onCloseTab: { id in logMonitor.closeTerminal(for: id) },
-                    onNewTab: { logMonitor.openNewTerminal() }
+                    onNewTab: { logMonitor.openNewTerminal() },
+                    onOpenRecentSession: { session in logMonitor.openTerminalForRecentSession(session) }
                 )
 
                 Divider().background(PulseColor.divider)

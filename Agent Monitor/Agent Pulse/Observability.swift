@@ -13,6 +13,9 @@ struct PulseLogger {
         case terminal = "Terminal"
         case ui = "UI"
         case error = "Error"
+        case antigravity = "Antigravity"
+        case opencode = "OpenCode"
+        case terminalProbe = "TerminalProbe"
     }
 
     private static func logger(for category: Category) -> os.Logger {

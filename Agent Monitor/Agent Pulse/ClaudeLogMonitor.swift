@@ -3,10 +3,49 @@ import Foundation
 import Combine
 import UserNotifications
 
-class ClaudeLogMonitor: ObservableObject {
+class ClaudeLogMonitor: ObservableObject, AgentMonitorProtocol, TerminalResolver {
     @Published var agents: [Agent] = []
     @Published var agentNeedingApproval: String? = nil
     @Published var recentSessions: [RecentSession] = []
+
+    @Published private var claudeAgents: [Agent] = []
+    @Published private var claudeRecentSessions: [RecentSession] = []
+    
+    private let antigravityMonitor = AntigravityMonitor()
+    private let openCodeMonitor = OpenCodeMonitor()
+    
+    init() {
+        antigravityMonitor.terminalResolver = self
+        openCodeMonitor.terminalResolver = self
+        setupMultiAgentBindings()
+    }
+    
+    private func setupMultiAgentBindings() {
+        Publishers.CombineLatest3(
+            $claudeAgents,
+            antigravityMonitor.$agents,
+            openCodeMonitor.$agents
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] claude, agy, opencode in
+            guard let self = self else { return }
+            let all = (claude + agy + opencode).sorted { $0.lastUpdate > $1.lastUpdate }
+            self.trackAgentTransitions(newAgents: all)
+            self.agents = all
+        }
+        .store(in: &cancellables)
+        
+        Publishers.CombineLatest3(
+            $claudeRecentSessions,
+            antigravityMonitor.$recentSessions,
+            openCodeMonitor.$recentSessions
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] claude, agy, opencode in
+            self?.recentSessions = (claude + agy + opencode).sorted { $0.lastActivity > $1.lastActivity }
+        }
+        .store(in: &cancellables)
+    }
 
     // Terminal Management
     @Published var terminalTabs: [TerminalTab] = []
@@ -17,6 +56,7 @@ class ClaudeLogMonitor: ObservableObject {
     private var isInitializing: Bool = false
     private var cancellables = Set<AnyCancellable>()
     private var observedAgentTabs: Set<String> = []
+    private var lastAgentStatus: [String: AgentStatus] = [:]
     
     func requestNotificationPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
@@ -48,6 +88,9 @@ class ClaudeLogMonitor: ObservableObject {
         stopMonitoring()
 
         monitoredRootURL = rootURL
+        
+        antigravityMonitor.startMonitoring(in: rootURL)
+        openCodeMonitor.startMonitoring(in: rootURL)
 
         // Initial scan to save offsets and not trigger past states
         isInitializing = true
@@ -91,6 +134,9 @@ class ClaudeLogMonitor: ObservableObject {
         }
 
         PulseLogger.info("Stopping monitoring: \(agentMap.count) agents, \(permissionTimers.count) permission timers, \(waitingTimers.count) waiting timers", category: .monitoring)
+
+        antigravityMonitor.stopMonitoring()
+        openCodeMonitor.stopMonitoring()
 
         // Clean up legacy flag files when monitoring stops
         let flagFile = "/tmp/claude-agent-monitor/approve.flag"
@@ -280,18 +326,29 @@ class ClaudeLogMonitor: ObservableObject {
         // terminal can `claude --resume`. Fall back to the caller-supplied directory.
         let resolvedDirectory = resolveAgentCwd(agentId: agent.id) ?? directory
         let resolvedPath = resolvedDirectory.resolvingSymlinksInPath().path
-        let sessionId = resolveAgentSessionId(agentId: agent.id)
-        let resumeCmd = sessionId.map { "claude --resume \($0)" } ?? "claude --continue"
-        let wasExpectedResume = (sessionId != nil)
+        
+        let resumeCmd: String
+        let wasExpectedResume: Bool
+        
+        switch agent.provider {
+        case .claude:
+            let sessionId = resolveAgentSessionId(agentId: agent.id)
+            resumeCmd = agent.provider.resumeCommand(sessionId: sessionId)
+            wasExpectedResume = (sessionId != nil)
+        case .antigravity, .opencode:
+            resumeCmd = agent.provider.resumeCommand(sessionId: agent.id)
+            wasExpectedResume = true
+        }
+        
         DispatchQueue.main.async {
-            // Match by agentId OR by directory — a tab opened previously from the recent
-            // sessions list will have agentId=nil but the same project cwd.
             if let existing = self.terminalTabs.first(where: {
                 $0.agentId == agent.id ||
                 $0.directory.resolvingSymlinksInPath().path == resolvedPath
             }) {
                 self.activeTerminalTabId = existing.id.uuidString
-                self.ensureOwnedBridge(for: agent.id, tabId: existing.id.uuidString)
+                if let launcher = self.terminalLaunchers[existing.id.uuidString] {
+                    self.ensureOwnedBridge(for: agent.id, tabId: existing.id.uuidString, launcher: launcher)
+                }
                 // Existing tab → not spawning resume here. Anomaly rule will see this.
                 WidgetActionBus.shared.publish(.openIdleAgent(agentId: agent.id, expectedResume: false, reason: "reused existing tab"))
                 return
@@ -326,19 +383,28 @@ class ClaudeLogMonitor: ObservableObject {
         return mostRecent?.deletingPathExtension().lastPathComponent
     }
 
-    /// Mark an agent as `.owned` and wire liveState observation. Safe to call more
-    /// than once — only creates a new subscription if the launcher isn't yet observed.
-    private func ensureOwnedBridge(for agentId: String, tabId: String, launcher: TerminalLauncher? = nil) {
-        let resolvedLauncher = launcher ?? terminalLaunchers[tabId]
-        guard let launcher = resolvedLauncher else { return }
-
-        if var agent = self.agentMap[agentId] {
-            agent.controlMode = .owned
-            self.agentMap[agentId] = agent
-            self.publishState()
+    @discardableResult
+    func ensureOwnedBridge(for agentId: String, tabId: String, launcher: TerminalLauncher) -> Bool {
+        if ensureOwnedBridgeLocal(for: agentId, tabId: tabId, launcher: launcher) {
+            return true
         }
+        if antigravityMonitor.ensureOwnedBridge(for: agentId, tabId: tabId, launcher: launcher) {
+            return true
+        }
+        if openCodeMonitor.ensureOwnedBridge(for: agentId, tabId: tabId, launcher: launcher) {
+            return true
+        }
+        return false
+    }
+
+    private func ensureOwnedBridgeLocal(for agentId: String, tabId: String, launcher: TerminalLauncher) -> Bool {
+        guard var agent = self.agentMap[agentId] else { return false }
+        agent.controlMode = .owned
+        self.agentMap[agentId] = agent
+        self.publishState()
 
         observeLiveState(for: agentId, tabId: tabId, launcher: launcher)
+        return true
     }
 
     /// Locate the storage directory tracked for this agent and read the most-recent
@@ -396,7 +462,13 @@ class ClaudeLogMonitor: ObservableObject {
                 self.activeTerminalTabId = existing.id.uuidString
                 return
             }
-            let resumeCmd = session.sessionId.map { "claude --resume \($0)" } ?? "claude --continue"
+            let resumeCmd: String
+            switch session.provider {
+            case .claude:
+                resumeCmd = session.provider.resumeCommand(sessionId: session.sessionId)
+            case .antigravity, .opencode:
+                resumeCmd = session.provider.resumeCommand(sessionId: session.id)
+            }
             let newTab = TerminalTab(agentId: nil, agentName: session.projectName, directory: session.directoryURL)
             self.terminalTabs.append(newTab)
             let launcher = TerminalLauncher(directory: session.directoryURL, startupCommand: resumeCmd)
@@ -459,12 +531,7 @@ class ClaudeLogMonitor: ObservableObject {
                     self.agentMap[agentId] = agent
                     self.publishState()
 
-                    if !self.notifiedApprovals.contains(agentId) {
-                        self.notifiedApprovals.insert(agentId)
-                        self.fireApprovalNotification(agent: agent)
-                        self.playApprovalSound()
-                        self.agentNeedingApproval = agentId
-                    }
+
 
                     PulseLogger.info("Buffer detector: needsApproval for \(agent.projectName) (\(prompt.options.count) options)", category: .terminal)
 
@@ -502,18 +569,25 @@ class ClaudeLogMonitor: ObservableObject {
         // or process killed), transition the owned agent to .completed. See decisions/013.
         launcher.$isRunning
             .receive(on: DispatchQueue.main)
-            .dropFirst()  // skip the initial true emitted on startup
-            .removeDuplicates()
             .sink { [weak self] running in
-                guard let self = self, !running,
-                      var agent = self.agentMap[agentId],
+                guard let self = self, var agent = self.agentMap[agentId],
                       agent.controlMode == .owned else { return }
-                let previous = agent.status
-                agent.status = .completed
-                agent.pendingApprovals.removeAll()
-                self.agentMap[agentId] = agent
-                self.publishState()
-                PulseLogger.info("Agent transition \(agentId): \(previous) → .completed (process exited)", category: .state)
+                
+                let changed = (agent.isTerminalRunning != running)
+                agent.isTerminalRunning = running
+                
+                if !running && agent.status != .completed {
+                    let previous = agent.status
+                    agent.status = .completed
+                    agent.pendingApprovals.removeAll()
+                    PulseMetrics.increment("agentCompletedExited")
+                    PulseLogger.info("Agent transition \(agentId): \(previous) → .completed (process exited)", category: .state)
+                }
+                
+                if changed || !running {
+                    self.agentMap[agentId] = agent
+                    self.publishState()
+                }
             }
             .store(in: &cancellables)
     }
@@ -530,32 +604,44 @@ class ClaudeLogMonitor: ObservableObject {
     /// Prior to 2026-05-23 this matched `storageDir == tabPath`, which always
     /// failed because storageDir is `~/.claude/projects/-Users-…` while the
     /// tab path is the real project cwd. See decisions/009 for context.
+    private func resolveAnyAgentCwd(agent: Agent) -> URL? {
+        switch agent.provider {
+        case .claude:
+            return resolveAgentCwd(agentId: agent.id)
+        case .antigravity, .opencode:
+            if let session = recentSessions.first(where: { $0.id == agent.id }) {
+                return session.directoryURL
+            }
+            return nil
+        }
+    }
+
     private func autoWireTerminalBridges() {
         for tab in terminalTabs {
             guard let launcher = terminalLaunchers[tab.id.uuidString] else { continue }
 
-            if let agentId = tab.agentId, agentMap[agentId] != nil {
+            if let agentId = tab.agentId, self.agents.contains(where: { $0.id == agentId }) {
                 ensureOwnedBridge(for: agentId, tabId: tab.id.uuidString, launcher: launcher)
                 continue
             }
 
             let tabPath = tab.directory.resolvingSymlinksInPath().path
             var matched = false
-            for (agentId, agent) in agentMap {
-                let agentCwd = resolveAgentCwd(agentId: agentId)?.resolvingSymlinksInPath().path
+            for agent in self.agents {
+                let agentCwd = resolveAnyAgentCwd(agent: agent)?.resolvingSymlinksInPath().path
                 if agentCwd == tabPath {
                     PulseLogger.info("autoWire: cwd match tab=\(tab.agentName) → agent=\(agent.projectName)", category: .monitoring)
-                    ensureOwnedBridge(for: agentId, tabId: tab.id.uuidString, launcher: launcher)
+                    ensureOwnedBridge(for: agent.id, tabId: tab.id.uuidString, launcher: launcher)
                     matched = true
                     break
                 }
             }
             if matched { continue }
 
-            for (agentId, agent) in agentMap {
+            for agent in self.agents {
                 if agent.projectName == tab.agentName {
                     PulseLogger.info("autoWire: name match tab=\(tab.agentName) → agent=\(agent.projectName)", category: .monitoring)
-                    ensureOwnedBridge(for: agentId, tabId: tab.id.uuidString, launcher: launcher)
+                    ensureOwnedBridge(for: agent.id, tabId: tab.id.uuidString, launcher: launcher)
                     break
                 }
             }
@@ -565,14 +651,14 @@ class ClaudeLogMonitor: ObservableObject {
     /// Resolves the launcher associated with an agent. Tabs opened from Recent
     /// Sessions have `agentId: nil`, so fall back to cwd / projectName matching —
     /// the same logic `autoWireTerminalBridges` uses to wire the liveState bridge.
-    private func resolveLauncher(for agentId: String) -> TerminalLauncher? {
+    func resolveLauncher(for agentId: String) -> TerminalLauncher? {
         if let tab = terminalTabs.first(where: { $0.agentId == agentId }),
            let launcher = terminalLaunchers[tab.id.uuidString] {
             return launcher
         }
 
-        guard let agent = agentMap[agentId] else { return nil }
-        let agentCwd = resolveAgentCwd(agentId: agentId)?.resolvingSymlinksInPath().path
+        guard let agent = self.agents.first(where: { $0.id == agentId }) else { return nil }
+        let agentCwd = resolveAnyAgentCwd(agent: agent)?.resolvingSymlinksInPath().path
 
         for tab in terminalTabs {
             let tabPath = tab.directory.resolvingSymlinksInPath().path
@@ -588,13 +674,26 @@ class ClaudeLogMonitor: ObservableObject {
         return nil
     }
 
-    /// Sends an approval option directly into the PTY (e.g. "1\n" to answer
-    /// a Claude Code permission prompt). Clears the agent's pending approval.
-    func sendApprovalOption(_ option: ApprovalOption, for agentId: String) {
+    @discardableResult
+    func sendApprovalOption(_ option: ApprovalOption, for agentId: String) -> Bool {
+        if sendApprovalOptionLocal(option, for: agentId) {
+            return true
+        }
+        if antigravityMonitor.sendApprovalOption(option, for: agentId) {
+            return true
+        }
+        if openCodeMonitor.sendApprovalOption(option, for: agentId) {
+            return true
+        }
+        return false
+    }
+
+    private func sendApprovalOptionLocal(_ option: ApprovalOption, for agentId: String) -> Bool {
+        guard let _ = agentMap[agentId] else { return false }
         guard let launcher = resolveLauncher(for: agentId) else {
-            PulseLogger.warning("sendApprovalOption: no launcher for agent \(agentId)", category: .state)
+            PulseLogger.warning("sendApprovalOptionLocal: no launcher for agent \(agentId)", category: .state)
             PulseMetrics.increment("approvalsFailed")
-            return
+            return false
         }
 
         launcher.send(text: option.payload)
@@ -613,6 +712,7 @@ class ClaudeLogMonitor: ObservableObject {
             }
             self.notifiedApprovals.remove(agentId)
         }
+        return true
     }
 
 
@@ -665,7 +765,7 @@ class ClaudeLogMonitor: ObservableObject {
         PulseLogger.info("loadRecentSessions: found \(computed.count) sessions in \(rootURL.path)", category: .monitoring)
 
         DispatchQueue.main.async {
-            self.recentSessions = computed
+            self.claudeRecentSessions = computed
         }
     }
 
@@ -1051,9 +1151,7 @@ class ClaudeLogMonitor: ObservableObject {
                 updated = true
                 PulseLogger.info("Turn completed for agent \(agent.projectName) (duration: \(String(format: "%.2f", duration))s)", category: .state)
                 PulseMetrics.recordTimer("turnDuration", duration: duration)
-                if wasActive && !isInitializing {
-                    playSuccessSound()
-                }
+
 
                 // Add timeline event for turn completed
                 let turnEvent = TimelineEvent(
@@ -1106,20 +1204,62 @@ class ClaudeLogMonitor: ObservableObject {
                 self.agentMap[agentId] = agent
                 self.publishState()
 
-                // Fire notification if not already notified for this cycle
-                if !self.notifiedApprovals.contains(agentId) {
-                    self.notifiedApprovals.insert(agentId)
-                    self.fireApprovalNotification(agent: agent)
-                    self.playApprovalSound()
-                    DispatchQueue.main.async {
-                        self.agentNeedingApproval = agentId
-                    }
-                }
+
             }
             self.permissionTimers.removeValue(forKey: agentId)
         }
     }
     
+    private func trackAgentTransitions(newAgents: [Agent]) {
+        let skipTrigger = isInitializing
+        
+        for agent in newAgents {
+            let prevStatus = lastAgentStatus[agent.id]
+            
+            if prevStatus != agent.status {
+                if let prev = prevStatus {
+                    NSLog("[Pulse] Agent transition \(agent.id) (\(agent.projectName)): \(prev) → \(agent.status)")
+                    
+                    if agent.status == .needsApproval && prev != .needsApproval {
+                        if !self.notifiedApprovals.contains(agent.id) {
+                            self.notifiedApprovals.insert(agent.id)
+                            if !skipTrigger {
+                                self.fireApprovalNotification(agent: agent)
+                                self.playApprovalSound()
+                                PulseMetrics.increment("approvalNotificationsFired")
+                            }
+                            DispatchQueue.main.async {
+                                self.agentNeedingApproval = agent.id
+                            }
+                        }
+                    } else if (agent.status == .idle || agent.status == .completed) && prev == .active {
+                        if !skipTrigger {
+                            self.playSuccessSound()
+                            PulseMetrics.increment("successSoundsPlayed")
+                        }
+                        if self.agentNeedingApproval == agent.id {
+                            DispatchQueue.main.async {
+                                self.agentNeedingApproval = nil
+                            }
+                        }
+                    }
+                }
+                lastAgentStatus[agent.id] = agent.status
+            }
+        }
+        
+        // Clean up removed agents
+        let currentIds = Set(newAgents.map(\.id))
+        let removedIds = Set(lastAgentStatus.keys).subtracting(currentIds)
+        for id in removedIds {
+            lastAgentStatus.removeValue(forKey: id)
+            notifiedApprovals.remove(id)
+            if agentNeedingApproval == id {
+                agentNeedingApproval = nil
+            }
+        }
+    }
+
     private func playSuccessSound() {
         DispatchQueue.main.async {
             NSSound(named: NSSound.Name("Glass"))?.play()
@@ -1160,16 +1300,29 @@ class ClaudeLogMonitor: ObservableObject {
     
     // MARK: - Remote Approval
     
-    func approveAgent(_ agentId: String) {
-        // For .owned agents with a detected prompt, dispatch the default option
-        // directly through the PTY. Otherwise fall back to the legacy flag file.
-        if let agent = agentMap[agentId],
-           agent.controlMode == .owned,
+    @discardableResult
+    func approveAgent(_ agentId: String) -> Bool {
+        if approveAgentLocal(agentId) {
+            return true
+        }
+        if antigravityMonitor.approveAgent(agentId) {
+            return true
+        }
+        if openCodeMonitor.approveAgent(agentId) {
+            return true
+        }
+        return false
+    }
+
+    private func approveAgentLocal(_ agentId: String) -> Bool {
+        guard let agent = agentMap[agentId] else { return false }
+        
+        if agent.controlMode == .owned,
            let approval = agent.primaryApproval,
            let options = approval.options {
             let selected = options.first(where: { $0.isDefault }) ?? options.first!
             sendApprovalOption(selected, for: agentId)
-            return
+            return true
         }
 
         // Legacy flag-file path: kept until decisions/008 lands the PTY-driven
@@ -1195,9 +1348,26 @@ class ClaudeLogMonitor: ObservableObject {
         DispatchQueue.main.async {
             self.agentNeedingApproval = nil
         }
+        return true
     }
 
-    func cancelApproval(for agentId: String) {
+    @discardableResult
+    func cancelApproval(for agentId: String) -> Bool {
+        if cancelApprovalLocal(for: agentId) {
+            return true
+        }
+        if antigravityMonitor.cancelApproval(for: agentId) {
+            return true
+        }
+        if openCodeMonitor.cancelApproval(for: agentId) {
+            return true
+        }
+        return false
+    }
+
+    private func cancelApprovalLocal(for agentId: String) -> Bool {
+        guard let _ = agentMap[agentId] else { return false }
+
         let flagFile = "/tmp/claude-agent-monitor/approve.flag"
         try? FileManager.default.removeItem(atPath: flagFile)
         
@@ -1218,6 +1388,7 @@ class ClaudeLogMonitor: ObservableObject {
             }
             self.notifiedApprovals.remove(agentId)
         }
+        return true
     }
     
     private func cancelPermissionTimer(for agentId: String) {
@@ -1278,7 +1449,7 @@ class ClaudeLogMonitor: ObservableObject {
 
     private func publishState() {
         DispatchQueue.main.async {
-            self.agents = Array(self.agentMap.values).sorted(by: { $0.lastUpdate > $1.lastUpdate })
+            self.claudeAgents = Array(self.agentMap.values).sorted(by: { $0.lastUpdate > $1.lastUpdate })
             self.loadRecentSessions()
         }
     }

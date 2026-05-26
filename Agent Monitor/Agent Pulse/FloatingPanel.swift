@@ -46,19 +46,43 @@ class FloatingPanel: NSPanel {
             name: NSWindow.didResizeNotification,
             object: self
         )
+        
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMove),
+            name: NSWindow.didMoveNotification,
+            object: self
+        )
+    }
+    
+    private var lastTopRight: NSPoint?
+    
+    @objc private func handleMove() {
+        lastTopRight = NSPoint(x: frame.maxX, y: frame.maxY)
     }
     
     @objc private func handleResize() {
-        anchorTopRight()
+        guard let targetTopRight = lastTopRight else {
+            anchorTopRight()
+            return
+        }
+        let w = frame.width
+        let h = frame.height
+        let x = targetTopRight.x - w
+        let y = targetTopRight.y - h
+        setFrameOrigin(NSPoint(x: x, y: y))
     }
     
     func anchorTopRight() {
         if let screen = NSScreen.main {
             let screenFrame = screen.visibleFrame
             // Position panel at top right corner with 20pt padding
-            let x = screenFrame.maxX - frame.width - 20
-            let y = screenFrame.maxY - frame.height - 20
+            let w = frame.width
+            let h = frame.height
+            let x = screenFrame.maxX - w - 20
+            let y = screenFrame.maxY - h - 20
             setFrameOrigin(NSPoint(x: x, y: y))
+            lastTopRight = NSPoint(x: x + w, y: y + h)
         }
     }
 }

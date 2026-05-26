@@ -22,3 +22,6 @@ Pods/
 *.log
 *.tmp
 .aider*
+
+# Local bug captures (BugReporter output; keep local only)
+bugs screenshots/

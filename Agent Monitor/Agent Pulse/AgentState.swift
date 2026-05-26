@@ -70,13 +70,40 @@ struct TimelineEvent: Identifiable, Codable, Equatable {
     }
 }
 
+enum AgentProvider: String, Codable {
+    case claude = "Claude Code"
+    case antigravity = "Antigravity CLI"
+    case opencode = "OpenCode"
+    
+    var icon: String {
+        switch self {
+        case .claude: return "🤖"
+        case .antigravity: return "🌌"
+        case .opencode: return "🔓"
+        }
+    }
+    
+    func resumeCommand(sessionId: String?) -> String {
+        switch self {
+        case .claude:
+            return sessionId.map { "claude --resume \($0)" } ?? "claude --continue"
+        case .antigravity:
+            return sessionId.map { "agy --conversation \($0)" } ?? "agy --continue"
+        case .opencode:
+            return sessionId.map { "opencode --session \($0)" } ?? "opencode --continue"
+        }
+    }
+}
+
 struct Agent: Identifiable {
     let id: String
-    let projectName: String
+    var projectName: String
     let source: AgentSource
+    var provider: AgentProvider = .claude
     var status: AgentStatus
     var lastUpdate: Date
     var controlMode: ControlMode = .watching
+    var isTerminalRunning: Bool = true
 
     // Track tools that are currently running to decide status
     var activeToolIds: Set<String> = []
@@ -117,6 +144,7 @@ struct RecentSession: Identifiable {
     let directoryURL: URL
     let lastActivity: Date
     let source: AgentSource
+    var provider: AgentProvider = .claude
     var sessionId: String?
 }
 

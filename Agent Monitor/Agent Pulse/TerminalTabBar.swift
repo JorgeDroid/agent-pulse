@@ -3,9 +3,11 @@ import SwiftUI
 struct TerminalTabBar: View {
     let tabs: [TerminalTab]
     let agents: [Agent]
+    let recentSessions: [RecentSession]
     @Binding var activeTabId: String?
     let onCloseTab: (String) -> Void
     let onNewTab: () -> Void
+    let onOpenRecentSession: (RecentSession) -> Void
 
     private func liveAgent(for tab: TerminalTab) -> Agent? {
         if let agentId = tab.agentId {
@@ -36,6 +38,26 @@ struct TerminalTabBar: View {
                 .frame(height: 20)
                 .background(PulseColor.divider)
                 .padding(.horizontal, PulseSpacing.s1)
+
+            if !recentSessions.isEmpty {
+                Menu {
+                    ForEach(recentSessions) { session in
+                        Button(action: { onOpenRecentSession(session) }) {
+                            Text("\(session.provider.icon) \(session.projectName) (\(session.directoryURL.lastPathComponent))")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(PulseColor.text3)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 28, height: 28)
+                .help("Recent Sessions")
+            }
 
             Button(action: onNewTab) {
                 Image(systemName: "plus")

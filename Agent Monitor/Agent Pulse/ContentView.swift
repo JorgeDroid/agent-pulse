@@ -115,7 +115,7 @@ struct ContentView: View {
             
             VStack(spacing: 0) {
                 if let agent = activeAgent {
-                    ActivityTimelineView(events: agent.timelineEvents)
+                    ActivityTimelineView(agent: agent)
                 } else {
                     VStack(spacing: PulseSpacing.s3) {
                         Spacer()
@@ -350,7 +350,7 @@ struct AgentListView: View {
                 StatusDotView(status: agent.status)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.projectName)
+                    Text("\(agent.provider.icon) \(agent.projectName)")
                         .font(PulseFont.body)
                         .foregroundStyle(PulseColor.text)
 
@@ -460,7 +460,7 @@ struct RecentSessionRow: View {
                 .foregroundStyle(PulseColor.text3)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
-                Text(session.projectName)
+                Text("\(session.provider.icon) \(session.projectName)")
                     .font(PulseFont.body)
                     .foregroundStyle(PulseColor.text2)
                     .lineLimit(1)

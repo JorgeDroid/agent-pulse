@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bgL" cx="30%" cy="18%" r="120%">
+      <stop offset="0%" stop-color="#FFFFFF"></stop>
+      <stop offset="100%" stop-color="#EBE7DF"></stop>
+    </radialGradient>
+    <clipPath id="sqL">
+      <path d="M512 0 C 220 0, 0 220, 0 512 S 220 1024, 512 1024 S 1024 804, 1024 512 S 804 0, 512 0 Z"></path>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#sqL)">
+    <rect width="1024" height="1024" fill="url(#bgL)"></rect>
+    <g transform="translate(102.4, 102.4) scale(8.192)">
+      <path d="M14 56 C26 56 30 56 36 56 S42 34 52 34 S62 74 68 56 S80 56 90 56" fill="none" stroke="#1F9F7A" stroke-opacity="0.32" stroke-width="3.4" stroke-linecap="round"></path>
+      <path d="M12 52 C24 52 28 52 34 52 S40 30 50 30 S60 70 66 52 S78 52 88 52" fill="none" stroke="#1F9F7A" stroke-width="4.6" stroke-linecap="round"></path>
+      <circle cx="50" cy="50" r="4.2" fill="#1F9F7A"></circle>
+    </g>
+  </g>
+</svg>

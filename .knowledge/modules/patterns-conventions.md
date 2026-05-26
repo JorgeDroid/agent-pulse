@@ -86,6 +86,8 @@ Every feature must log:
 - `"Terminal"`: Process spawn, I/O, termination
 - `"UI"`: View lifecycle, animations, user interactions
 - `"Error"`: All errors logged to this category
+- `"Antigravity"`: Antigravity CLI transcript scanning and parsing
+- `"OpenCode"`: OpenCode SQLite polling and change detection
 
 **Levels**:
 - `.debug`: Low-level tracing (every line read, offset moved)
@@ -258,3 +260,8 @@ serialQueue.sync {
     return agentMap[id]
 }
 ```
+
+### SwiftUI Layout Constraints & Recursion Prevention
+- **No Infinite Height/Width in Lazy Containers**: Never use `.frame(maxHeight: .infinity)` or `.frame(maxWidth: .infinity)` inside rows of `LazyVStack` or `LazyHStack` embedded in a `ScrollView`. This is a non-negotiable safety constraint to prevent the SwiftUI layout engine from recursing endlessly and triggering Darwin stack-probing crashes (`___chkstk_darwin` EXC_BAD_ACCESS).
+- **Connector/Timeline Lines**: To draw vertical line connectors, allow them to stretch naturally inside the top-aligned `HStack` without specifying infinite frames.
+- **Single Main-Thread Publishing Turn**: Always batch all updates from filesystem/DB scans in the background, then publish them exactly once on the main thread. Avoid consecutive, rapid main-thread dispatches that can trigger layout thrashing.

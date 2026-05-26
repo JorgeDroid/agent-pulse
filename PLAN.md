@@ -1,350 +1,316 @@
-# PLAN.md — Anomaly Detection + `.completed` Agent State
+# PLAN — Provider-Agnostic Terminal State Engine
 
-**Status:** Active
-**Date:** 2026-05-24
-**Owner:** assistant + user
-**Knowledge:** [[modules/anomaly-detection]] · [[decisions/013-completed-state]] · [[decisions/014-anomaly-detection-architecture]]
-**Closes user request:** "captura automática de comportamientos que yo te voy describiendo" — 4 patterns enumerated below.
-**Composes with:** previously-shipped [[modules/bug-capture]] / [[decisions/012-bug-capture-snapshots]] (commit `f9d8a6f`).
-
-> Other plans (`PLAN_v1.1.md`, Pulse Bar / 3-column dashboard work) remain valid. This plan is **additive** and may bundle with their commit if convenient.
+> Re-engineer terminal status tracking so **all** providers (Claude Code, Antigravity CLI, OpenCode) share one buffer-driven state machine and produce three canonical statuses: **working / waiting / done**.
+>
+> Driving ADR: [.knowledge/decisions/019-unified-terminal-state-engine.md](.knowledge/decisions/019-unified-terminal-state-engine.md).
+> Supersedes: [008-buffer-driven-status](.knowledge/decisions/008-buffer-driven-status.md).
 
 ---
 
-## Goal
-Automatically capture each occurrence of behaviors the user has flagged as broken, without requiring them to press ⌘⇧B. Each described behavior becomes a permanent Swift rule in `AnomalyDetector`.
+## 1. Problem Statement
 
-## Non-goals
-- Runtime-editable rules / JSON DSL (rejected in [[decisions/014-anomaly-detection-architecture]]).
-- Notifying the user when an anomaly fires (silent capture is fine for v1; they can browse the folder).
-- A UI surface for browsing captured anomalies (deferred — Finder works for v1).
+Decision 008 introduced a buffer-driven live state machine that worked when Claude Code was the only provider. Decision 016 added `AgentMonitorProtocol` with `AntigravityMonitor` and `OpenCodeMonitor`. The buffer machine did not generalize:
 
-## Success criteria
-- [ ] 4 rules registered + firing per spec:
-  1. `unusual_approval_shape` (cat A)
-  2. `idle_click_skipped_resume` (cat B)
-  3. `widget_click_not_reflected_in_terminal` (cat B)
-  4. `completed_misclassified_as_idle` (cat A — regression net for [[decisions/013-completed-state]])
-- [ ] `AgentStatus.completed` exists; blue color token; transitioned to from `.active` when terminal process ends.
-- [ ] Every `switch` on `AgentStatus` handles `.completed` (Swift exhaustiveness will enforce this).
-- [ ] Bug captured by an auto rule lands in `~/Library/Application Support/AgentPulse/bugs/auto/<rule>/<id>/` with `mismatch_type` pre-filled.
-- [ ] Manual ⌘⇧B captures still work and now land in `…/bugs/manual/<id>/`.
-- [ ] **Bug fix:** clicking an idle agent in the widget opens its terminal with `claude --resume` (matches Recent Sessions behavior).
-- [ ] Throttle: same rule + agent fires at most once per 60s.
-- [ ] Build is green; manually verified by reproducing 1-2 of the patterns.
+1. The detection regex in `TerminalLauncher.detectAskUserQuestion` is tailored to Claude's TUI footer.
+2. `bindLiveState` lives inside `ClaudeLogMonitor` and only fires for Claude-owned agents.
+3. Every provider now writes `Agent.status` from its own data source. The aggregator accepts the last write, so the **buffer signal — the only ground truth — loses races against data-derived writes** even for Claude.
 
----
+User-visible result: terminal tracking has regressed across **all** providers, including Claude. Anomaly rule R4 (the regression net for 008) cannot catch this because the non-Claude providers route around the launcher entirely.
 
-## Architecture
+## 2. Goal & Three Canonical Statuses
 
-```
-ClaudeLogMonitor.$agents ──► AnomalyDetector (subscribes)
-                              │
-WidgetActionBus.events ───────┤  ←─ Widget click handlers publish here
-                              ▼
-                       for each rule:
-                         evaluate predicate
-                         check throttle (rule, agent)
-                         if passes → BugReporter.capture(focal:, kind: .auto(ruleName:))
-                              │
-                              ▼
-                       ~/Library/.../bugs/auto/<rule>/<id>/
-                       (Finder NOT auto-opened for auto-captures —
-                        only for manual ⌘⇧B captures.)
-```
+| Status                  | Meaning                                                                                                       | Primary signal                                          |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `.working`              | Terminal is actively producing output                                                                         | PTY byte event within last 500 ms                       |
+| `.waiting(WaitingKind)` | Terminal is quiet and the visible content looks like a prompt                                                 | Last N rows match a `TerminalSignalDetector`            |
+| `.done(DoneKind)`       | Process exited, **or** PTY is quiet and the visible content matches a completion phrase / idle shell prompt  | `processTerminated` event, completion detector, or stale shell prompt |
 
-### File layout
+`WaitingKind`: `.shell`, `.toolApproval`, `.freeText`, `.unknown`
+`DoneKind`: `.processExited`, `.completionPhrase`, `.shellPromptIdle`
 
-```
-Agent Monitor/Agent Pulse/
-   WidgetActionBus.swift              (NEW — ~40 LOC, Combine subject + WidgetAction enum)
-   AnomalyDetector.swift              (NEW — ~250 LOC, rule registry + Combine subs + throttle)
-   BugReporter.swift                  (modified — add CaptureKind, route to auto/ vs manual/)
-   AgentState.swift                   (modified — add .completed case)
-   ClaudeLogMonitor.swift             (modified — terminal-end → .completed, publish openIdleAgent)
-   FloatingWindowManager.swift        (modified — publish approvalOption on click)
-   Agent_PulseApp.swift               (modified — own AnomalyDetector + WidgetActionBus, env-inject)
-   Theme/PulseTheme.swift             (modified — add PulseColor.completed token)
-   StatusDotView.swift                (modified — handle .completed case)
-   [any other exhaustive switches]    (modified — handle .completed)
-```
+Legacy migration:
 
----
+| Old case            | New case                       |
+| ------------------- | ------------------------------ |
+| `.active`           | `.working`                     |
+| `.idle`             | `.waiting(.unknown)`           |
+| `.needsApproval`    | `.waiting(.toolApproval)`      |
+| `.completed`        | `.done(.processExited)`        |
 
-## Detailed designs
+## 3. Architecture
 
-### WidgetActionBus
+### 3.1 `TerminalActivityProbe` — new, in `Terminal/`
+
+Owned by `TerminalLauncher` for the launcher's full lifetime. Replaces inline state-machine code currently in `TerminalLauncher` per ADR 008.
 
 ```swift
-enum WidgetAction {
-    case openIdleAgent(agentId: String, expectedResume: Bool)
-    case approvalOption(agentId: String, label: String, payload: String)
+final class TerminalActivityProbe: ObservableObject {
+    @Published private(set) var observedState: TerminalObservedState = .working
+    init(detectors: [TerminalSignalDetector], snapshotRows: @escaping () -> [String])
+    func notifyBytes()              // call from PulseProcessTerminalView.rangeChanged
+    func notifyBell()               // call from handleBell
+    func notifyProcessTerminated()  // call from processTerminated
+    func shutdown()                 // cancel timers
 }
 
-final class WidgetActionBus: ObservableObject {
-    let publisher = PassthroughSubject<WidgetAction, Never>()
-    func publish(_ action: WidgetAction) { publisher.send(action) }
+enum TerminalObservedState: Equatable {
+    case working
+    case waiting(WaitingHint)
+    case done(DoneHint)
+}
+
+struct WaitingHint: Equatable {
+    var kind: WaitingKind
+    var detectedBy: String
+    var rawSnippet: String?
+    var approvalOptions: [String]?    // present when kind == .toolApproval
+}
+
+struct DoneHint: Equatable {
+    var kind: DoneKind
+    var detectedBy: String
+    var rawSnippet: String?
+    var exitCode: Int32?
 }
 ```
 
-### AnomalyDetector
+State-transition logic:
+
+- **byte event** → `observedState = .working`; reset `quietTimer (500ms)`.
+- **`quietTimer` fires** → run detectors against last 20 rows. First positive `detectWaiting` → `.waiting(hint)`. Else first positive `detectDone` → `.done(hint)`. Else hold previous and arm `staleTimer`.
+- **`staleTimer (3s)` fires** → if still no bytes and `ShellPromptDetector` matches, transition to `.done(.shellPromptIdle)`. Otherwise stay in `.waiting(.unknown)`.
+- **`tuiRescanTimer (1s, debounced)`** while in `.waiting(*)` → rerun detectors. TUIs redraw constantly and starve `quietTimer` (lesson from ADR 008).
+- **`notifyBell()`** → immediate detector rerun. Bells coincide with prompt renders for Claude and many other TUIs.
+- **`notifyProcessTerminated()`** → fire `.done(.processExited)` immediately; cancel all timers.
+
+### 3.2 `TerminalSignalDetector` protocol — new
 
 ```swift
-struct AnomalyHit {
-    let ruleName: String
-    let mismatchType: String  // e.g. "OPTIONS_DRIFT"
-    let hypothesis: String    // pre-filled in report.md
-    let focalAgent: Agent
-}
-
-protocol Rule {
+protocol TerminalSignalDetector {
     var name: String { get }
-    var mismatchType: String { get }
-    var hypothesis: String { get }
-}
-
-protocol SnapshotRule: Rule {
-    func evaluate(agents: [Agent]) -> AnomalyHit?
-}
-
-protocol ActionRule: Rule {
-    func bind(bus: WidgetActionBus, logMonitor: ClaudeLogMonitor, fire: @escaping (AnomalyHit) -> Void) -> AnyCancellable
-}
-
-@MainActor
-final class AnomalyDetector: ObservableObject {
-    @Published private(set) var firesByRule: [String: Int] = [:]
-    private var throttle: [String: Date] = [:]   // key: "<rule>:<agent>"
-    private let throttleSeconds: TimeInterval = 60
-    private var cancellables = Set<AnyCancellable>()
-    private weak var logMonitor: ClaudeLogMonitor?
-    private weak var floatingManager: FloatingWindowManager?
-    private weak var simulator: SimulatorManager?
-
-    let snapshotRules: [SnapshotRule] = [UnusualApprovalShapeRule(),
-                                          CompletedMisclassifiedAsIdleRule()]
-    let actionRules: [ActionRule]     = [IdleClickSkippedResumeRule(),
-                                          WidgetClickNotReflectedRule()]
-
-    func start(logMonitor: ClaudeLogMonitor, bus: WidgetActionBus,
-               floatingManager: FloatingWindowManager, simulator: SimulatorManager) {
-        self.logMonitor = logMonitor; self.floatingManager = floatingManager; self.simulator = simulator
-
-        logMonitor.$agents
-            .sink { [weak self] agents in self?.evaluateSnapshots(agents) }
-            .store(in: &cancellables)
-
-        for rule in actionRules {
-            rule.bind(bus: bus, logMonitor: logMonitor) { [weak self] hit in self?.fire(hit) }
-                .store(in: &cancellables)
-        }
-    }
-
-    private func evaluateSnapshots(_ agents: [Agent]) {
-        for rule in snapshotRules {
-            PulseMetrics.increment("anomaly_rule_evaluations_total_\(rule.name)")
-            if let hit = rule.evaluate(agents: agents) { fire(hit) }
-        }
-    }
-
-    private func fire(_ hit: AnomalyHit) {
-        let key = "\(hit.ruleName):\(hit.focalAgent.id)"
-        if let last = throttle[key], Date().timeIntervalSince(last) < throttleSeconds {
-            PulseMetrics.increment("anomaly_rule_throttled_total_\(hit.ruleName)")
-            return
-        }
-        throttle[key] = Date()
-        PulseMetrics.increment("anomaly_rule_fires_total_\(hit.ruleName)")
-        firesByRule[hit.ruleName, default: 0] += 1
-        guard let lm = logMonitor, let fm = floatingManager, let sim = simulator else { return }
-        let result = BugReporter.capture(focal: hit.focalAgent, logMonitor: lm,
-                                         floatingManager: fm, simulator: sim,
-                                         kind: .auto(rule: hit))
-        PulseLogger.info("Anomaly fired: \(hit.ruleName) for \(hit.focalAgent.id) → \(result.folderURL?.lastPathComponent ?? "<no folder>")", category: .ui)
-    }
+    func detectWaiting(rows: [String]) -> WaitingHint?
+    func detectDone(rows: [String]) -> DoneHint?
 }
 ```
 
-### Rules
+Pure functions on visible rows. The probe runs them in order; first match wins. Detectors live in `Terminal/Detectors/`. **No regex is shared across providers.** New provider = new detector, never mutate an existing one.
 
-```swift
-struct UnusualApprovalShapeRule: SnapshotRule {
-    let name = "unusual_approval_shape"
-    let mismatchType = "OPTIONS_DRIFT"
-    let hypothesis = "Approval has option shape outside the canonical 3-option pattern…"
+#### Detector roster (v1)
 
-    private let canonicalLabels: Set<String> = ["yes", "no", "always", "yes_always", "deny", "reject", "approve", "dismiss"]
+| Detector                         | Matches                                                       | Status produced                          |
+| -------------------------------- | ------------------------------------------------------------- | ---------------------------------------- |
+| `ProcessGoneDetector`            | `processAliveFlag == false`                                   | `.done(.processExited)`                  |
+| `ClaudeAskUserQuestionDetector`  | Claude AskUserQuestion footer with ≥2 numbered options        | `.waiting(.toolApproval)` (Claude)       |
+| `AntigravityPromptDetector`      | `agy>` prompt, `Continue?` / `[y/N]` style                    | `.waiting(.toolApproval)` (Antigravity)  |
+| `OpenCodePromptDetector`         | OpenCode TUI input glyph + approval list                      | `.waiting(.toolApproval)` (OpenCode)     |
+| `ShellPromptDetector`            | trailing `$ ` / `% ` / `# ` after blank line                  | `.waiting(.shell)` (any)                 |
+| `ClaudeTurnFooterDetector`       | Claude `✻ … tokens, … s` per-turn footer                      | `.done(.completionPhrase)` (Claude)      |
+| `CompletionPhraseDetector`       | whitelist: "Session ended", "Goodbye", "exited with code"     | `.done(.completionPhrase)` (any)         |
 
-    func evaluate(agents: [Agent]) -> AnomalyHit? {
-        for agent in agents {
-            guard let approval = agent.primaryApproval, let opts = approval.options else { continue }
-            let shapeWeird = opts.count != 3
-            let labels = Set(opts.map { $0.label.lowercased().trimmingCharacters(in: .whitespaces) })
-            let unfamiliar = labels.subtracting(canonicalLabels).count > 0
-            if shapeWeird || unfamiliar {
-                return AnomalyHit(ruleName: name, mismatchType: mismatchType, hypothesis: hypothesis, focalAgent: agent)
-            }
-        }
-        return nil
-    }
-}
+Each detector ships with **at least 3 positive + 3 negative fixture rows** sourced from real `bugs/` snapshots, and a unit test.
 
-struct CompletedMisclassifiedAsIdleRule: SnapshotRule {
-    let name = "completed_misclassified_as_idle"
-    let mismatchType = "STATE_DRIFT"
-    let hypothesis = "Agent is .idle but its terminal process recently ended; should have transitioned to .completed."
+### 3.3 `AgentStateAggregator` — new layer
 
-    func evaluate(agents: [Agent]) -> AnomalyHit? {
-        // For v1: only flag if status == .idle AND the agent had pending tools cleared within last 30s.
-        // Caller's responsibility is to actually transition to .completed in the right place;
-        // this rule is the regression net.
-        for agent in agents where agent.status == .idle {
-            if agent.activeToolIds.isEmpty && agent.lastUpdate.timeIntervalSinceNow > -30 && agent.controlMode == .owned {
-                // Heuristic: owned terminal recently went idle right after tools cleared → suspicious.
-                return AnomalyHit(ruleName: name, mismatchType: mismatchType, hypothesis: hypothesis, focalAgent: agent)
-            }
-        }
-        return nil
-    }
-}
+Splits `ClaudeLogMonitor`'s dual responsibility (provider + aggregator) into two.
 
-struct IdleClickSkippedResumeRule: ActionRule {
-    let name = "idle_click_skipped_resume"
-    let mismatchType = "RESUME_SKIPPED"
-    let hypothesis = "User clicked an idle agent in the widget; expected terminal to launch with `claude --resume`."
+- **Provider monitors** (`ClaudeLogMonitor`, `AntigravityMonitor`, `OpenCodeMonitor`) become pure discovery + enrichment. They publish:
+  - `agents: [Agent]` — sessions they discovered.
+  - `dataDerivedStatus: [UUID: DataDerivedStatus]` — fallback status (`.activeTurn / .pendingApproval / .idle`).
+  They no longer write `Agent.status`. **This is a protocol-level invariant.**
+- **`AgentStateAggregator`** owns:
+  - the union of agents across providers
+  - `currentTerminalAgentId`, `terminalsByAgent`, `singleAttentionAgentId`
+  - terminal-management methods today on `ClaudeLogMonitor` (`openTerminalForAgent`, `closeTerminal`, `launcher(for:)`, `sendApproval(optionIndex:)`, etc.)
+  - subscriptions to every owned `TerminalLauncher.probe.observedState`
+  - the merge rule that produces final `Agent.status`.
 
-    func bind(bus: WidgetActionBus, logMonitor: ClaudeLogMonitor, fire: @escaping (AnomalyHit) -> Void) -> AnyCancellable {
-        return bus.publisher
-            .compactMap { action -> (agentId: String, expectedResume: Bool)? in
-                if case let .openIdleAgent(id, expected) = action { return (id, expected) } else { return nil }
-            }
-            .sink { event in
-                // The publisher itself encodes whether the click handler used the --resume path.
-                // If expectedResume is false → the click handler did NOT take the resume branch → fire.
-                if !event.expectedResume,
-                   let agent = logMonitor.agents.first(where: { $0.id == event.agentId }) {
-                    fire(AnomalyHit(ruleName: self.name, mismatchType: self.mismatchType, hypothesis: self.hypothesis, focalAgent: agent))
-                }
-            }
-    }
-}
+#### Merge rule
 
-struct WidgetClickNotReflectedRule: ActionRule {
-    let name = "widget_click_not_reflected_in_terminal"
-    let mismatchType = "NO_OPTION_SENT"
-    let hypothesis = "User clicked a widget option; expected JSONL activity or status change within 8s; none observed."
-    private let watchdogSeconds: TimeInterval = 8
-
-    func bind(bus: WidgetActionBus, logMonitor: ClaudeLogMonitor, fire: @escaping (AnomalyHit) -> Void) -> AnyCancellable {
-        return bus.publisher
-            .compactMap { action -> (agentId: String, label: String)? in
-                if case let .approvalOption(id, label, _) = action { return (id, label) } else { return nil }
-            }
-            .sink { event in
-                guard let before = logMonitor.agents.first(where: { $0.id == event.agentId }) else { return }
-                let beforeUpdate = before.lastUpdate
-                let beforeStatus = before.status
-                DispatchQueue.main.asyncAfter(deadline: .now() + self.watchdogSeconds) {
-                    guard let after = logMonitor.agents.first(where: { $0.id == event.agentId }) else { return }
-                    let progressed = after.lastUpdate > beforeUpdate || after.status != beforeStatus
-                    if !progressed {
-                        fire(AnomalyHit(ruleName: self.name, mismatchType: self.mismatchType, hypothesis: self.hypothesis, focalAgent: after))
-                    }
-                }
-            }
-    }
-}
+```
+finalStatus(agent) =
+  if probe[agent].observedState exists:
+    map probe state directly       // probe wins, always
+  else if dataDerived[agent] == .pendingApproval:
+    .waiting(.toolApproval)
+  else if dataDerived[agent] == .activeTurn:
+    .working
+  else if dataDerived[agent] == .idle:
+    .waiting(.unknown)
+  else:
+    hold previous for 1s, then .waiting(.unknown)
 ```
 
-### BugReporter extension
+The merge runs on every input publish. The 1 s hold on the fallback path damps flapping at the data-source boundary.
 
-Add:
-```swift
-enum CaptureKind {
-    case manual
-    case auto(rule: AnomalyHit)
-}
-```
+## 4. Files
 
-`capture(...)` gains `kind: CaptureKind = .manual` parameter. Behavior changes:
-- Folder path:
-  - `.manual` → `…/bugs/manual/<id>/`
-  - `.auto(rule)` → `…/bugs/auto/<rule.ruleName>/<id>/`
-- `report.md` pre-fills:
-  - `mismatch_type` from `rule.mismatchType`
-  - `Captured by` becomes `AnomalyDetector / <ruleName>`
-  - `Hypothesis` section starts with `rule.hypothesis`
-- Finder auto-open: **only** for `.manual`. Auto-captures stay silent; user browses on demand.
+### 4.1 New
 
-### `.completed` state
+| File                                                                                | Purpose                                                              |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `Agent Monitor/Agent Pulse/Terminal/TerminalActivityProbe.swift`                    | Buffer-driven state machine, timers, `observedState` publisher.       |
+| `Agent Monitor/Agent Pulse/Terminal/TerminalSignalDetector.swift`                   | Protocol + shared types (`WaitingHint`, `DoneHint`, kinds).           |
+| `Agent Monitor/Agent Pulse/Terminal/Detectors/ClaudeAskUserQuestionDetector.swift`  | Migrated from current `detectAskUserQuestion`.                        |
+| `Agent Monitor/Agent Pulse/Terminal/Detectors/ClaudeTurnFooterDetector.swift`       | New.                                                                  |
+| `Agent Monitor/Agent Pulse/Terminal/Detectors/AntigravityPromptDetector.swift`      | New.                                                                  |
+| `Agent Monitor/Agent Pulse/Terminal/Detectors/OpenCodePromptDetector.swift`         | New.                                                                  |
+| `Agent Monitor/Agent Pulse/Terminal/Detectors/ShellPromptDetector.swift`            | New.                                                                  |
+| `Agent Monitor/Agent Pulse/Terminal/Detectors/ProcessGoneDetector.swift`            | New.                                                                  |
+| `Agent Monitor/Agent Pulse/Terminal/Detectors/CompletionPhraseDetector.swift`       | New.                                                                  |
+| `Agent Monitor/Agent Pulse/AgentStateAggregator.swift`                              | Merges probe + data-derived; owns terminal coordination.              |
+| `Agent Monitor/Agent Pulse/Tests/TerminalActivityProbeTests.swift`                  | Unit tests with injected clock + fake rows.                           |
+| `Agent Monitor/Agent Pulse/Tests/Detectors/*.swift` (7 files)                       | One test file per detector.                                           |
+| `.knowledge/decisions/019-unified-terminal-state-engine.md`                         | ADR — already drafted in this plan cycle.                             |
 
-`AgentStatus`:
-```swift
-case completed = "Completed"
-```
+### 4.2 Modified
 
-`PulseColor.completed` (new token):
-```swift
-static let completed = Color.oklch(0.78, 0.14, 240) // blue peer of streaming/approval
-```
+| File                                                | Change                                                                                                                                          |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TerminalLauncher.swift`                            | Replace inline `quietTimer / tuiRescanTimer / detectAskUserQuestion` with a single `TerminalActivityProbe` instance. Wire byte/bell/termination events into it. Expose `probe.observedState` publisher. Drop the inline regex. |
+| `AgentMonitorProtocol.swift`                        | Add `var dataDerivedStatus: [UUID: DataDerivedStatus] { get }` published property. **Remove** any obligation or path to write `Agent.status`.   |
+| `ClaudeLogMonitor.swift`                            | Strip the buffer-driven path (`bindLiveState`, `liveState` sink). Keep only JSONL discovery + enrichment. Publish `dataDerivedStatus` instead. Hand `currentTerminalAgentId` and terminal-management methods to the aggregator. |
+| `AntigravityMonitor.swift`                          | Stop touching `Agent.status`. Publish `dataDerivedStatus` only.                                                                                 |
+| `OpenCodeMonitor.swift`                             | Same.                                                                                                                                           |
+| `AgentState.swift`                                  | Redefine `AgentStatus` cases. Add `WaitingKind`, `DoneKind`. Provide a `init(legacy:)` mapping used by fixtures.                                |
+| `ContentView.swift`, `TerminalTabBar.swift`, `TerminalWindowView.swift`, `FloatingPanel.swift`, `ActivityTimelineView.swift` | Replace `case .active / .idle / .needsApproval / .completed` switches with new cases. Map status dot + breathing pulse per ADR 010. |
+| `AnomalyDetector.swift`                             | Update existing rules to new status cases. Add R5/R6/R7 (see §5).                                                                              |
+| `Observability.swift`                               | Add counters/timers/gauges listed in §5.                                                                                                        |
+| `.knowledge/architecture.md`                        | Add Core Architecture Layers section (probe + aggregator). **Done in this plan cycle.**                                                          |
+| `.knowledge/conventions.md`                         | Add Patterns "Buffer Observation Beats Inference" and "Single-Purpose Detectors". Add Observability §4. **Done in this plan cycle.**             |
+| `.knowledge/decisions/008-buffer-driven-status.md`  | Add `superseded-by: 019` header. **Done in this plan cycle.**                                                                                  |
 
-Transition wiring in `ClaudeLogMonitor`: when a `TerminalLauncher` reports its process ended (via existing callback or new one we add), transition that agent to `.completed`. The `[Agent]` is already published, so UI updates automatically.
+### 4.3 Deleted
 
-All exhaustive switches on `AgentStatus` get a `.completed` branch — Swift's exhaustiveness check will surface every one at build time.
+None. ADR 008 is superseded in place.
 
-### Bug fix: idle click → --resume
+## 5. Observability (per Gate 3)
 
-The current click handler probably uses a code path that doesn't go through `openTerminal(for: agent, in:)` (which already resolves cwd via JSONL and runs `claude --resume`). Find the widget's idle-agent click and route it through the correct method. While there, publish `WidgetAction.openIdleAgent(agentId, expectedResume: true)` on the bus so the rule has data.
+### 5.1 Logger category
+`.terminalProbe` — new, provider-agnostic.
 
----
+### 5.2 Logging
+- `terminal.probe.transition` — every state change, with `agentId`, `oldState`, `newState`, `detector`.
+- `terminal.probe.detector.match` — every positive detector hit (`detectorName`, `rowSnippet` truncated, `agentId`).
+- `terminal.probe.bell` — every BEL fast-path run.
+- `terminal.aggregator.merge` — every merge (`terminalObserved`, `dataDerived`, `finalStatus`, `precedenceWinner`).
+- `terminal.aggregator.fallback` — when no probe is available and the data-derived path drives status.
 
-## Observability (Gate 3)
+### 5.3 Metrics
+Counters:
+- `terminal_probe_transitions_total{provider, fromState, toState}`
+- `terminal_probe_detector_matches_total{detector, kind}`
+- `terminal_probe_detector_no_match_total{detector}` (dead-code signal)
+- `terminal_aggregator_merge_total{precedenceWinner}`
+- `terminal_aggregator_fallback_total{provider}`
 
-| Hook | Type | Where |
-|---|---|---|
-| `anomaly_rule_evaluations_total_<rule>` | counter | every snapshot rule evaluation |
-| `anomaly_rule_fires_total_<rule>` | counter | every rule fire (post-throttle) |
-| `anomaly_rule_throttled_total_<rule>` | counter | every suppressed fire |
-| `"Anomaly fired: <rule> for <agent> → <folder>"` | info `.ui` | `AnomalyDetector.fire` |
-| `"Anomaly throttled: <rule>/<agent>"` | debug `.state` | `AnomalyDetector.fire` |
-| `"Agent transition <id>: <old> → .completed"` | info `.state` | `ClaudeLogMonitor` process-end handler |
+Timers:
+- `terminal_probe_detect_ms{detector}` — target p99 <1 ms
+- `terminal_aggregator_merge_ms` — target p99 <1 ms
 
----
+Gauges:
+- `agents_in_state{state, provider}`
+- `agents_with_probe`
+- `agents_without_probe`
 
-## Step-by-step execution
+### 5.4 Tracing
+Span `probe.evaluation`: start at first byte → end at next stable state. Attributes: `agentId`, `detector`, `provider`.
 
-1. ✅ **Done** — Knowledge + this PLAN.
-2. **AgentState.swift** — add `.completed` case.
-3. **PulseTheme.swift** — add `PulseColor.completed`.
-4. **StatusDotView + other switches** — handle `.completed` (Swift will tell me where).
-5. **ClaudeLogMonitor** — process-end callback → transition to `.completed`; publish `openIdleAgent` on widget idle click.
-6. **WidgetActionBus.swift** — new file, ~40 LOC.
-7. **AnomalyDetector.swift** — new file with 4 rules.
-8. **BugReporter.swift** — extend with `CaptureKind`; route folders.
-9. **FloatingWindowManager.swift** — publish `approvalOption` on click; route idle-click through correct resume path.
-10. **Agent_PulseApp.swift** — own + start `AnomalyDetector` and `WidgetActionBus`.
-11. **Build** — xcodebuild; fix any exhaustive-switch misses or signature drift.
-12. **Manual verify** — easy ones: trigger an unusual approval shape via simulator OR click an idle agent and check `…/bugs/auto/idle_click_skipped_resume/`.
-13. **Commit** — single commit: `"Anomaly: auto-capture 4 rules + .completed state + idle-click resume fix"`.
+### 5.5 Anomaly rules
+- **R5 (Cat A)**: `.working` for >120 s with zero PTY byte events → probe-wiring regression net.
+- **R6 (Cat A)**: `.waiting(.unknown)` for >10 min → missing detector for this provider; capture for triage.
+- **R7 (Cat B)**: On widget approval click in `.waiting(.toolApproval)`, within 5 s the probe must transition away. Otherwise PTY write failed to reach prompt.
 
----
+## 6. Phased Rollout
 
-## Risks & mitigations
+### Phase 1 — Knowledge & Decision Lock ✅ (this cycle)
+- [x] Draft `decisions/019-unified-terminal-state-engine.md`.
+- [x] Patch `.knowledge/architecture.md` (Core Architecture Layers).
+- [x] Patch `.knowledge/conventions.md` (Patterns, Decisions, Observability §4).
+- [x] Mark `decisions/008-buffer-driven-status.md` superseded.
+- [x] Write `PLAN.md`.
 
-| Risk | Mitigation |
-|---|---|
-| Adding `.completed` breaks N callsites with non-exhaustive switches | Swift's `switch` exhaustiveness catches all at build time. |
-| AnomalyDetector creates feedback loop (capture triggers UI update → re-evaluate) | `BugReporter.capture` does not mutate `agents`; no loop. |
-| Disk fills with auto-captures | 60s throttle per `(rule, agent)`. If still problematic, add weekly trim sweep later. |
-| Watchdog leaks if AnomalyDetector deinits mid-window | `DispatchWorkItem.cancel()` in deinit; minor — acceptable for v1. |
-| `idle_click_skipped_resume` rule fires before the fix lands → noisy on first run | Acceptable; that's the point. It will go quiet once the fix is in. |
-| Heuristic in `completed_misclassified_as_idle` is fuzzy | Fine — it's a regression net, false positives are cheap (a folder), false negatives the real concern. |
+**Exit**: Knowledge files committed; PLAN.md committed; no source touched.
 
----
+### Phase 2 — Probe & Detector Skeleton
+1. Create `Terminal/TerminalActivityProbe.swift` with public API; no internal timers yet.
+2. Create `Terminal/TerminalSignalDetector.swift` protocol + shared types.
+3. Stub all 7 detectors returning `nil` for both methods.
+4. Wire `TerminalLauncher` to instantiate the probe and pump byte/bell/termination events into it. Leave the legacy state machine in place but make it advisory.
 
-## Out of scope (future)
-- Notification ("Captured anomaly: …") with a "View" action.
-- UI badge in the menu bar: "3 anomalies today".
-- Per-rule throttle override.
-- User-editable rule files (JSON DSL).
-- Auto-purge of `bugs/auto/` older than N days.
+**Exit**: App compiles. Status behavior is unchanged (probe always publishes `.working`).
+
+### Phase 3 — Implement Detectors With Fixtures (lowest-risk first)
+1. `ProcessGoneDetector` — trivial.
+2. `ShellPromptDetector` — regex against trailing prompt glyphs.
+3. `ClaudeAskUserQuestionDetector` — port from current `detectAskUserQuestion` verbatim; add fixtures.
+4. `AntigravityPromptDetector` — gather real fixtures from `bugs/` snapshots; match `Continue?` / `[y/N]` / `agy>`.
+5. `OpenCodePromptDetector` — capture fixtures during this phase; lock pattern after real-world capture.
+6. `ClaudeTurnFooterDetector` — match `✻ … tokens, … s` footer.
+7. `CompletionPhraseDetector` — small whitelist: `Session ended`, `Goodbye`, `Done.`, `exited with code`.
+
+Per detector: 3+ positive fixtures, 3+ negative fixtures, unit tests green.
+
+**Exit**: All detectors pass their fixture suites.
+
+### Phase 4 — Probe State Machine
+1. Implement `quietTimer`, `tuiRescanTimer`, `staleTimer`, bell fast-path, `processTerminated` handling.
+2. Wire `probe.observedState` publisher into `TerminalLauncher`'s public surface (preserve API shape so callers compile).
+3. Remove the legacy state-machine code in `TerminalLauncher`.
+4. Unit tests: synthetic byte streams + row snapshots → expected transitions.
+
+**Exit**: `TerminalLauncher` tests green. Manual smoke: open a Claude terminal; observe `working / waiting / done` transitions in `.terminalProbe` log category.
+
+### Phase 5 — Aggregator Split
+1. Create `AgentStateAggregator.swift`. Move `agents`, `recentSessions`, `currentTerminalAgentId`, `terminalsByAgent`, `singleAttentionAgentId`, terminal-management methods, approval-write methods from `ClaudeLogMonitor` into it.
+2. Provider monitors become dependencies of the aggregator. They publish `agents` per-provider plus `dataDerivedStatus`.
+3. Aggregator subscribes to all three monitors' outputs **and** every owned `TerminalLauncher.probe.observedState`. Runs the merge rule. Publishes final `agents`.
+4. Repoint every UI `@EnvironmentObject` from `ClaudeLogMonitor` to `AgentStateAggregator`.
+
+**Exit**: UI shows all three providers' agents with buffer-driven status when a terminal is owned, data-derived status otherwise. `ClaudeLogMonitor` no longer writes `Agent.status`.
+
+### Phase 6 — AgentStatus Migration
+1. Redefine `AgentStatus` cases in `AgentState.swift`.
+2. Compiler-driven sweep: every `switch agent.status` site migrated atomically per file.
+3. Approval-flow: `case .waiting(.toolApproval)` reads `agent.pendingApproval` for options (no change to approval payload pipeline).
+4. Status dot + breathing-pulse palette mapped per ADR 010:
+   - `working` → green sibling + breathing pulse
+   - `waiting(.toolApproval)` → amber sibling
+   - `waiting(.shell / .freeText / .unknown)` → cyan sibling
+   - `done` → muted sibling, no pulse
+5. Update anomaly rules in `AnomalyDetector.swift`; add R5/R6/R7.
+
+**Exit**: Build green. UI renders new statuses correctly on all three providers.
+
+### Phase 7 — Verification
+1. Open a Claude session → assert `working` during output, `waiting(.toolApproval)` on `AskUserQuestion`, `done(.processExited)` on `/exit`.
+2. Open an Antigravity session → same checks against `agy` prompt + completion phrase.
+3. Open an OpenCode session → same checks.
+4. Trigger ⌘⇧B in each state on each provider; verify `BugReporter` snapshot includes `probe.observedState` and the detector that fired.
+5. Run a 10-minute multi-agent session; confirm `AnomalyDetector` reports zero false positives.
+
+**Exit**: Manual UAT passes. Merge to main.
+
+## 7. Risks & Mitigations
+
+| Risk                                                                                                                | Mitigation                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| OpenCode TUI has no clear textual prompt — purely glyph-based. Detector may have low signal.                        | Phase 3 captures real fixtures before locking the regex. Fall back to `ShellPromptDetector` + 3 s `staleTimer` → `waiting(.unknown)`.            |
+| Merge rule flaps at the provider boundary (JSONL says `idle` while probe still says `working` for ~500 ms).          | Probe always wins when present. Hold previous status for 1 s on conflicting transitions only when probe is absent.                               |
+| TUI redraws spam `working` and we never see `waiting`.                                                              | Keep ADR 008's `tuiRescanTimer` pattern. Rerun detectors every 1 s while `.waiting` and byte rate is below threshold.                              |
+| Migration of `AgentStatus` cases breaks many UI sites at once.                                                       | Phase 6 is compiler-driven — every site is flagged. Squash-commit per phase. No backwards-compat shim.                                            |
+| Probe runs on main thread (lives alongside NSView).                                                                  | Detectors are pure on `String` rows; each detector budget <1 ms p99. Timers on `RunLoop.main` because NSView teardown order requires it.          |
+| OpenCode/Antigravity sessions resumed without an owned terminal.                                                     | Aggregator's fallback path handles this — `dataDerivedStatus` drives UI when no probe.                                                            |
+| `bugs/` may lack OpenCode prompt fixtures.                                                                          | Add a Phase 3 sub-step: capture two OpenCode `bugs/` snapshots manually (one mid-tool, one awaiting approval) before writing the detector.        |
+
+## 8. Non-Goals
+
+- Remote / SSH terminal support.
+- Multi-question `AskUserQuestion` — v1 still handles only the first question.
+- Replacing JSONL-based approval-payload extraction — useful as enrichment to populate `WaitingHint.approvalOptions` when the detector cannot read them from screen alone.
+- New providers beyond Claude / Antigravity / OpenCode.
+
+## 9. Open Questions (resolve before Phase 2)
+
+1. **AgentStatus migration shape** — full migration to `.working / .waiting / .done` (proposed) or keep legacy cases as wrappers? Default: full migration.
+2. **`dataDerivedStatus` enum surface** — three cases (`.activeTurn / .pendingApproval / .idle`) or richer? Default: three cases; we lift extra detail through the `Agent` model instead.
+3. **OpenCode prompt fixtures availability** — do current `bugs/` snapshots include OpenCode prompt content? If not, schedule a manual capture before Phase 3.5.

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256" role="img" aria-label="Agent Pulse">
+  <title>Agent Pulse · paper</title>
+  <path d="M14 56 C26 56 30 56 36 56 S42 34 52 34 S62 74 68 56 S80 56 90 56" fill="none" stroke="#F5F3EE" stroke-opacity="0.42" stroke-width="3.4" stroke-linecap="round"></path>
+  <path d="M12 52 C24 52 28 52 34 52 S40 30 50 30 S60 70 66 52 S78 52 88 52" fill="none" stroke="#F5F3EE" stroke-width="4.5" stroke-linecap="round"></path>
+  <circle cx="50" cy="50" r="4" fill="#F5F3EE"></circle>
+</svg>

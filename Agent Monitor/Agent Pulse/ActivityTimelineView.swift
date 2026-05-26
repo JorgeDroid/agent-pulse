@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct ActivityTimelineView: View {
-    let events: [TimelineEvent]
+    let agent: Agent
+    @EnvironmentObject var logMonitor: ClaudeLogMonitor
     @State private var filterType: TimelineFilter = .all
 
     enum TimelineFilter: String, CaseIterable {
@@ -9,6 +10,10 @@ struct ActivityTimelineView: View {
         case thinking = "Thinking"
         case actions = "Actions"
         case results = "Results"
+    }
+
+    var events: [TimelineEvent] {
+        agent.timelineEvents
     }
 
     var filteredEvents: [TimelineEvent] {
@@ -33,6 +38,16 @@ struct ActivityTimelineView: View {
                 Text("Activity Timeline")
                     .font(PulseFont.h2)
                     .foregroundStyle(PulseColor.text)
+
+                Button(action: {
+                    SessionExporter.exportSession(for: agent, logMonitor: logMonitor)
+                }) {
+                    Image(systemName: "square.and.arrow.up")
+                        .foregroundStyle(PulseColor.streaming)
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .help("Export Agent Session")
 
                 Spacer()
 
@@ -79,7 +94,7 @@ struct ActivityTimelineView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(filteredEvents.enumerated()), id: \.element.id) { index, event in
                             TimelineRow(
                                 event: event,
@@ -133,7 +148,6 @@ struct TimelineRow: View {
                     Rectangle()
                         .fill(PulseColor.hairline)
                         .frame(width: 2)
-                        .frame(maxHeight: .infinity)
                 } else {
                     Spacer()
                 }

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <defs><clipPath id="sqF16"><rect x="0" y="0" width="16" height="16" rx="3.6"></rect></clipPath></defs>
+  <g clip-path="url(#sqF16)">
+    <rect width="16" height="16" fill="#0E1018"></rect>
+    <path d="M1.5 9.2 H4 L5 7 L6.5 4.5 L8 10.5 L9.5 9.2 H14.5" fill="none" stroke="#5FE0B5" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path>
+  </g>
+</svg>

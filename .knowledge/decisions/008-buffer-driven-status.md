@@ -4,8 +4,12 @@ description: For terminals Pulse owns the PTY of, live status (active/quiet/need
 metadata:
   type: decision
   date: 2026-05-22
-  status: in_progress
+  status: superseded
+  superseded-by: 019-unified-terminal-state-engine
 ---
+
+> **Status: superseded by [[019-unified-terminal-state-engine]] (2026-05-26).**
+> The buffer-driven pattern matcher described here works for Claude but did not generalize to Antigravity CLI and OpenCode (introduced in [[016-multi-agent-support]]). ADR 019 extracts the state machine into a provider-agnostic `TerminalActivityProbe` + pluggable `TerminalSignalDetector` chain, and forbids provider monitors from writing `Agent.status`. The body below is retained for historical context.
 
 # Buffer-Driven Live Status for Pulse-Owned Terminals
 

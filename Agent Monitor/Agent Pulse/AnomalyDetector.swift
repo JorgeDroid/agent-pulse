@@ -15,10 +15,7 @@ final class AnomalyDetector: ObservableObject {
     private weak var floatingManager: FloatingWindowManager?
     private weak var simulator: SimulatorManager?
 
-    private let snapshotRules: [SnapshotRule] = [
-        UnusualApprovalShapeRule(),
-        CompletedMisclassifiedAsIdleRule()
-    ]
+    private var snapshotRules: [SnapshotRule] = []
     private let actionRules: [ActionRule] = [
         IdleClickSkippedResumeRule(),
         WidgetClickNotReflectedRule()
@@ -33,6 +30,13 @@ final class AnomalyDetector: ObservableObject {
         self.logMonitor = logMonitor
         self.floatingManager = floatingManager
         self.simulator = simulator
+
+        self.snapshotRules = [
+            UnusualApprovalShapeRule(),
+            CompletedMisclassifiedAsIdleRule(),
+            WorkingWithZeroBytesRule(logMonitor: logMonitor),
+            MissingDetectorRule()
+        ]
 
         logMonitor.$agents
             .receive(on: DispatchQueue.main)
@@ -162,6 +166,10 @@ struct CompletedMisclassifiedAsIdleRule: SnapshotRule {
         for agent in agents where agent.status == .idle && agent.controlMode == .owned {
             let secondsSinceUpdate = -agent.lastUpdate.timeIntervalSinceNow
             if agent.activeToolIds.isEmpty && secondsSinceUpdate < 30 {
+                if agent.isTerminalRunning {
+                    PulseMetrics.increment("anomalyFalsePositivesPrevented")
+                    continue
+                }
                 return AnomalyHit(
                     ruleName: name, mismatchType: mismatchType, hypothesis: hypothesis,
                     focalAgent: agent
@@ -212,8 +220,8 @@ struct IdleClickSkippedResumeRule: ActionRule {
 struct WidgetClickNotReflectedRule: ActionRule {
     let name = "widget_click_not_reflected_in_terminal"
     let mismatchType = "NO_OPTION_SENT"
-    let hypothesis = "User clicked a widget option; expected JSONL activity or status change within 8s; none observed. PTY write may have failed, gone to wrong launcher, or Claude Code may have crashed."
-    private let watchdogSeconds: TimeInterval = 8
+    let hypothesis = "User clicked a widget option; expected PTY progress or status change within 5s; none observed. PTY write may have failed, gone to wrong launcher, or Claude Code may have crashed."
+    private let watchdogSeconds: TimeInterval = 5
 
     func bind(
         bus: WidgetActionBus,
@@ -245,5 +253,57 @@ struct WidgetClickNotReflectedRule: ActionRule {
                     }
                 }
             }
+    }
+}
+
+/// R5: Active (.working) for >120s with zero PTY byte events
+struct WorkingWithZeroBytesRule: SnapshotRule {
+    let name = "working_with_zero_bytes"
+    let mismatchType = "PROBE_WIRING_REGRESSION"
+    let hypothesis = "Agent status is active (.working) for >120s with zero PTY bytes. The probe may have failed to transition out of working, indicating a wiring regression."
+    private weak var logMonitor: ClaudeLogMonitor?
+
+    init(logMonitor: ClaudeLogMonitor?) {
+        self.logMonitor = logMonitor
+    }
+
+    func evaluate(agents: [Agent]) -> AnomalyHit? {
+        guard let lm = logMonitor else { return nil }
+        for agent in agents where agent.status == .active && agent.controlMode == .owned {
+            if let launcher = lm.resolveLauncher(for: agent.id) {
+                let secondsSinceOutput = -launcher.lastOutputAt.timeIntervalSinceNow
+                if secondsSinceOutput > 120 {
+                    return AnomalyHit(
+                        ruleName: name,
+                        mismatchType: mismatchType,
+                        hypothesis: hypothesis + " Seconds since last output: \(Int(secondsSinceOutput))s.",
+                        focalAgent: agent
+                    )
+                }
+            }
+        }
+        return nil
+    }
+}
+
+/// R6: Idle (.waiting.unknown) for >10 minutes in an owned session
+struct MissingDetectorRule: SnapshotRule {
+    let name = "missing_detector"
+    let mismatchType = "MISSING_DETECTOR"
+    let hypothesis = "Agent has been idle in an owned session for >10 minutes. A prompt detector may be missing or failed to fire for this provider."
+
+    func evaluate(agents: [Agent]) -> AnomalyHit? {
+        for agent in agents where agent.status == .idle && agent.controlMode == .owned {
+            let idleTime = -agent.lastUpdate.timeIntervalSinceNow
+            if idleTime > 600 {
+                return AnomalyHit(
+                    ruleName: name,
+                    mismatchType: mismatchType,
+                    hypothesis: hypothesis,
+                    focalAgent: agent
+                )
+            }
+        }
+        return nil
     }
 }
